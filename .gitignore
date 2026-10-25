@@ -50,3 +50,6 @@ app.*.map.json
 # Widget Preview related
 .widget_preview/
 .flutter_tool_state
+
+# 本地测试输出（临时日志）
+test_result.txt
