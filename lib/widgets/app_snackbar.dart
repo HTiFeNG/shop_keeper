@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
@@ -75,13 +77,20 @@ void _show(
   // 顶掉上一条，绝不排队
   dismissToast();
 
-  final entry = OverlayEntry(
+  // 每条提示只负责移除**自己**：用闭包抓住 entry，而不是回头去动全局的
+  // _active —— 否则「连续操作时旧提示的倒计时到点」会把刚弹出来的新提示一起关掉。
+  late final OverlayEntry entry;
+  entry = OverlayEntry(
     builder: (_) => _ToastLayer(
       msg: msg,
       seconds: seconds,
       isError: isError,
       actionLabel: actionLabel,
       onAction: onAction,
+      onExpire: () {
+        if (entry.mounted) entry.remove();
+        if (identical(_active, entry)) _active = null;
+      },
     ),
   );
   _active = entry;
@@ -100,6 +109,7 @@ class _ToastLayer extends StatefulWidget {
     required this.msg,
     required this.seconds,
     required this.isError,
+    required this.onExpire,
     this.actionLabel,
     this.onAction,
   });
@@ -107,6 +117,9 @@ class _ToastLayer extends StatefulWidget {
   final String msg;
   final int seconds;
   final bool isError;
+
+  /// 倒计时结束：移除**这一条**提示（不是全局当前那条）
+  final VoidCallback onExpire;
   final String? actionLabel;
   final VoidCallback? onAction;
 
@@ -121,26 +134,24 @@ class _ToastLayerState extends State<_ToastLayer>
     duration: const Duration(milliseconds: 160),
   )..forward();
 
-  /// 存活倒计时。走 Ticker 而不是 Timer：测试里 `pumpAndSettle` 会推进它，
-  /// 结束后组件自然销毁，不会留下未完成的定时器报错。
-  late final AnimationController _life = AnimationController(
-    vsync: this,
-    duration: Duration(seconds: widget.seconds),
-  );
+  /// 存活倒计时。
+  ///
+  /// **用 `Timer` 而不是 `Ticker`**：`pumpAndSettle` 会把动画一路快进跑完，但
+  /// **不会推进 `Timer`** —— 这样测试里「操作后断言提示还在」才成立（`SnackBar`
+  /// 也是这个行为）。而我这里又不像 `SnackBar` 那样有框架帮忙清理，所以在
+  /// `dispose` 里显式 cancel，避免留下 pending timer 把测试搞红。
+  Timer? _lifeTimer;
 
   @override
   void initState() {
     super.initState();
-    _life.addStatusListener((status) {
-      if (status == AnimationStatus.completed) dismissToast();
-    });
-    _life.forward();
+    _lifeTimer = Timer(Duration(seconds: widget.seconds), widget.onExpire);
   }
 
   @override
   void dispose() {
+    _lifeTimer?.cancel();
     _fade.dispose();
-    _life.dispose();
     super.dispose();
   }
 

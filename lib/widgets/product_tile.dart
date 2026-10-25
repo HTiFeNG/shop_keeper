@@ -354,12 +354,13 @@ class ProductTile extends StatelessWidget {
                     ),
                     if (product.barcode.isNotEmpty) ...[
                       const SizedBox(width: 8),
-                      // 非弹性 + 上限 140dp：按内容取宽、贴住右边界，
-                      // 异常长的条码则在内部省略，不会把标签挤没
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 140),
-                        child: _barcodeRow(),
-                      ),
+                      // 用**固定宽度**，而不是 ConstrainedBox(maxWidth:)：
+                      // 后者给的是松约束（minWidth: 0），`Row(mainAxisSize.min)`
+                      // 在里面算不出稳定宽度 —— 13 位条码反而被压成省略号
+                      // （组件测试实测 didExceedMaxLines = true）。
+                      // 定宽 132 是 tight 约束，布局确定：132 − 图标 14 − 间距 6
+                      // = 112dp 留给数字，13 位（约 96dp）完整放得下。
+                      SizedBox(width: 132, child: _barcodeRow()),
                     ],
                   ],
                 ),

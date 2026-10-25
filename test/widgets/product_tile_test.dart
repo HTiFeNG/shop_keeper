@@ -105,7 +105,8 @@ void main() {
       product: Product(id: 'SP0001', name: '矿泉水', retailPrice: 2),
       onQuickSale: () {},
     );
-    final price = tester.getRect(find.text('¥2.00'));
+    // fmtPrice(2) 输出 "2" —— 整数不带小数位，所以不能写死 '¥2.00'
+    final price = tester.getRect(find.textContaining('¥'));
     final buttons = find.byType(IconButton);
     final quick = tester.getRect(buttons.at(0));
     final del = tester.getRect(buttons.at(1));
