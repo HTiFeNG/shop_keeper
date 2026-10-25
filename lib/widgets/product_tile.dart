@@ -168,24 +168,21 @@ class ProductTile extends StatelessWidget {
   /// 没填条码时整个不渲染（调用方判断），不占位置。
   Widget _barcodeRow() {
     return Row(
-      // min：按内容取宽，这样它贴着右边而不是把 140dp 撑满后内容靠左
       mainAxisSize: MainAxisSize.min,
       children: [
         Icon(Icons.qr_code_2, size: 14, color: AppTheme.textSecondary),
         const SizedBox(width: 6),
-        // 兜底：条码异常长时在内部省略（正常 13 位远用不到）
-        Flexible(
-          child: Text(
-            product.barcode,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: AppTheme.fontCaption,
-              color: AppTheme.textSecondary,
-              // 数字间略微放开：13 位连在一起的数字很容易看串行，
-              // 加一点字距才好逐位核对
-              letterSpacing: 0.4,
-            ),
+        // ⚠️ 这里**故意不给 ellipsis**：条码是定长编号，切掉最后两位就等于没有。
+        // 宽度不够时由外层 FittedBox 整体等比缩小，而不是把数字截掉。
+        Text(
+          product.barcode,
+          maxLines: 1,
+          style: TextStyle(
+            fontSize: AppTheme.fontCaption,
+            color: AppTheme.textSecondary,
+            // 数字间略微放开：13 位连在一起的数字很容易看串行，
+            // 加一点字距才好逐位核对
+            letterSpacing: 0.4,
           ),
         ),
       ],
@@ -354,16 +351,25 @@ class ProductTile extends StatelessWidget {
                     ),
                     if (product.barcode.isNotEmpty) ...[
                       const SizedBox(width: 8),
-                      // 用**固定宽度**，而不是 ConstrainedBox(maxWidth:)：
-                      // 后者给的是松约束（minWidth: 0），`Row(mainAxisSize.min)`
-                      // 在里面算不出稳定宽度 —— 13 位条码反而被压成省略号。
-                      // 定宽 132 是 tight 约束，布局确定：132 − 图标 14 − 间距 6
-                      // = 112dp 留给数字，13 位（真机上约 96dp）完整放得下。
+                      // 144dp：减去图标 14 + 间距 6，留给数字 124dp。
+                      // 13 位数字在默认字号下约 118dp，能完整放下；系统字号
+                      // 调大时则由外层 FittedBox 整体缩小（见下）。
+                      //
+                      // 为什么不只靠固定宽度：上一版定 132 就翻车了 ——
+                      // 我按「每位数约 7dp」估算（13 位 ≈ 96dp），实测要
+                      // 118dp 以上，于是只显示出 11 位。**估出来的宽度不可靠。**
+                      //
                       // key 供组件测试校验这块空间的大小（见 product_tile_test）。
                       SizedBox(
                         key: const ValueKey('barcode-slot'),
-                        width: 132,
-                        child: _barcodeRow(),
+                        width: 144,
+                        child: FittedBox(
+                          // 兜底：放不下就整体等比缩小 —— 宁可字小一点，
+                          // 也绝不把定长编号切掉两位。
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerRight,
+                          child: _barcodeRow(),
+                        ),
                       ),
                     ],
                   ],
