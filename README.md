@@ -95,6 +95,9 @@
 - **统一收口**：散落在 4 个页面里的 6 处裸 `SnackBar` 全部改走 `showToast` /
   `showToastErr`，以后调行为只改一处。顺带清掉 `sales_page` 里那个
   「防止 SnackBar 不自动消失」的兜底 Timer（新实现自带倒计时）。
+- **顺手修掉条码区宽度**：5.0.0 里条码容器用的是 `ConstrainedBox(maxWidth:)`（松约束），
+  在 `Row(mainAxisSize.min)` 里算不出稳定宽度，13 位数字反而被压成省略号。
+  改成定宽 `SizedBox`（tight 约束），布局确定。
 
 实现上用 `AnimationController` 而不是 `Timer` 做倒计时：组件的 Ticker 会跟着测试的
 `pumpAndSettle` 一起推进，不会留下未完成的定时器把测试搞红。
