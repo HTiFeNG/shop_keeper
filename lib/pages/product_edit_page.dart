@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../models/product.dart';
 import '../services/store_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_snackbar.dart';
 import '../utils/format.dart';
 import '../utils/platform.dart';
 import '../widgets/scan_page.dart';
@@ -134,22 +135,13 @@ class _ProductEditPageState extends State<ProductEditPage> {
     if (!ok) {
       // 条码重复会让扫码永远只命中第一个商品，必须挡住
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(const SnackBar(
-            content: Text('这个条码已经被别的商品用了，请换一个'),
-            duration: Duration(seconds: 4)));
+      showToastErr(context, '这个条码已经被别的商品用了，请换一个');
       return;
     }
 
     _saved = true;
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        const SnackBar(
-            content: Text('商品信息已保存'), duration: Duration(seconds: 2)),
-      );
+    showToast(context, '商品信息已保存');
     Navigator.of(context).pop();
   }
 

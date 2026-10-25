@@ -1,41 +1,219 @@
 import 'package:flutter/material.dart';
 
-/// 轻提示（保存成功、已导出之类的普通信息）。
+import '../theme/app_theme.dart';
+
+/// 全 App 唯一的轻提示（同一时刻只显示一条）。
 ///
-/// 抽出来的原因：`sales_page` / `product_manage_page` / `sync_settings_page`
-/// 原本各写了一份几乎逐字相同的 `_toast`，而三份的停留时长还不一样
-/// （同步页 2 秒、其余 3 秒）。集中之后行为只在一处定义。
+/// **为什么不用 `SnackBar`**：它贴着**底部**浮起，而本 App 最常用的操作区恰好
+/// 也在底部 —— 首页是常用商品快捷条、商品页是批量操作栏。提示一弹出来就盖住
+/// 按钮，得等它消失才能点下一个。改成显示在**顶部**、并且用 [IgnorePointer]
+/// 放行点击后，提示还在也能继续操作。
 ///
-/// 用 [BuildContext.mounted] 而不是 State 的 `mounted`，这样在没有 State 的
-/// 场景（工具函数、回调）也能安全调用；跨 await 之后调用则不会 setState 到
-/// 已卸载的树。
-void showToast(BuildContext context, String msg, {int seconds = 3}) {
-  if (!context.mounted) return;
-  ScaffoldMessenger.of(context)
-    ..hideCurrentSnackBar()
-    ..showSnackBar(
-        SnackBar(content: Text(msg), duration: Duration(seconds: seconds)));
+/// 另外三条约定：
+/// - **时长压短**：普通 2 秒、错误 4 秒。提示只是「确认一下」，不该占用户时间。
+/// - **不排队**：新提示直接顶掉旧的。`SnackBar` 默认排队，连点几下会积压成一串。
+/// - **反色胶囊**：浅色下深底浅字、深色下浅底深字，在任何页面底色上都看得清，
+///   不依赖主题的 SnackBar 样式。
+///
+/// 实现上用 `AnimationController` 而不是 `Timer` 做倒计时：组件的 Ticker 会跟着
+/// 测试的 `pumpAndSettle` 一起推进，不会留下「pending timer」让测试报错。
+OverlayEntry? _active;
+
+/// 普通提示（保存成功、已导出之类）。
+///
+/// [actionLabel] / [onAction] 用来做可点动作（比如「撤销」）—— 带动作时这块
+/// 提示会**允许点击**（否则按钮点不到），没动作时一律放行点击、不挡操作。
+void showToast(
+  BuildContext context,
+  String msg, {
+  int seconds = 2,
+  String? actionLabel,
+  VoidCallback? onAction,
+}) {
+  _show(
+    context,
+    msg,
+    seconds: seconds,
+    actionLabel: actionLabel,
+    onAction: onAction,
+  );
 }
 
-/// 失败提示：一句人话 + 更久停留 + 可选的「重试」按钮。
+/// 失败提示：一句人话 + 更久停留 + 可选的「重试」。
 ///
 /// 刻意不把 `$e` 这种裸异常丢给用户 —— 目标用户是中老年店主，
 /// 「SocketException: Connection refused」对他们等于没信息。
-/// 需要给人看的错误请在这里传成一句中文，并把技术细节留在日志侧。
+/// 需要给人看的错误请在这里传成一句中文，技术细节留在日志侧。
 void showToastErr(
   BuildContext context,
   String msg, {
   Future<void> Function()? retry,
-  int seconds = 6,
+  int seconds = 4,
+}) {
+  _show(
+    context,
+    msg,
+    seconds: seconds,
+    isError: true,
+    actionLabel: retry == null ? null : '重试',
+    onAction: retry == null ? null : () => retry(),
+  );
+}
+
+void _show(
+  BuildContext context,
+  String msg, {
+  required int seconds,
+  bool isError = false,
+  String? actionLabel,
+  VoidCallback? onAction,
 }) {
   if (!context.mounted) return;
-  ScaffoldMessenger.of(context)
-    ..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(
-      content: Text(msg),
-      duration: Duration(seconds: seconds),
-      action: retry == null
-          ? null
-          : SnackBarAction(label: '重试', onPressed: () => retry()),
-    ));
+  final overlay = Overlay.maybeOf(context);
+  if (overlay == null) return;
+
+  // 顶掉上一条，绝不排队
+  dismissToast();
+
+  final entry = OverlayEntry(
+    builder: (_) => _ToastLayer(
+      msg: msg,
+      seconds: seconds,
+      isError: isError,
+      actionLabel: actionLabel,
+      onAction: onAction,
+    ),
+  );
+  _active = entry;
+  overlay.insert(entry);
+}
+
+/// 立刻收起当前提示（换页面、或要弹别的东西时可以先调一下）。
+void dismissToast() {
+  final entry = _active;
+  _active = null;
+  if (entry != null && entry.mounted) entry.remove();
+}
+
+class _ToastLayer extends StatefulWidget {
+  const _ToastLayer({
+    required this.msg,
+    required this.seconds,
+    required this.isError,
+    this.actionLabel,
+    this.onAction,
+  });
+
+  final String msg;
+  final int seconds;
+  final bool isError;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+
+  @override
+  State<_ToastLayer> createState() => _ToastLayerState();
+}
+
+class _ToastLayerState extends State<_ToastLayer>
+    with TickerProviderStateMixin {
+  late final AnimationController _fade = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 160),
+  )..forward();
+
+  /// 存活倒计时。走 Ticker 而不是 Timer：测试里 `pumpAndSettle` 会推进它，
+  /// 结束后组件自然销毁，不会留下未完成的定时器报错。
+  late final AnimationController _life = AnimationController(
+    vsync: this,
+    duration: Duration(seconds: widget.seconds),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    _life.addStatusListener((status) {
+      if (status == AnimationStatus.completed) dismissToast();
+    });
+    _life.forward();
+  }
+
+  @override
+  void dispose() {
+    _fade.dispose();
+    _life.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final media = MediaQuery.of(context);
+    // 压在 AppBar 下沿，而不是盖住标题
+    final top = media.padding.top + kToolbarHeight + 8;
+
+    final fg = widget.isError ? Colors.white : AppTheme.background;
+    final hasAction = widget.actionLabel != null && widget.onAction != null;
+
+    final capsule = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      decoration: BoxDecoration(
+        // 错误用深红（对色弱也够醒目），普通用正文色 —— 两者都是实心块，
+        // 与页面底色天然形成对比；深色模式下 `textPrimary` 会变成浅色，
+        // 胶囊自动反成「浅底深字」，不用单独维护一套配色。
+        color: widget.isError ? const Color(0xFF8E2A24) : AppTheme.textPrimary,
+        borderRadius: BorderRadius.circular(12),
+        boxShadow: const [
+          BoxShadow(
+              color: Color(0x33000000), blurRadius: 10, offset: Offset(0, 3)),
+        ],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            widget.isError ? Icons.error_outline : Icons.check_circle_outline,
+            size: 18,
+            color: fg,
+          ),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              widget.msg,
+              style: TextStyle(fontSize: AppTheme.fontCaption, color: fg),
+            ),
+          ),
+          if (hasAction) ...[
+            const SizedBox(width: 4),
+            TextButton(
+              onPressed: () {
+                dismissToast();
+                widget.onAction!();
+              },
+              style: TextButton.styleFrom(
+                foregroundColor: fg,
+                minimumSize: const Size(0, 36),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+              child: Text(widget.actionLabel!),
+            ),
+          ],
+        ],
+      ),
+    );
+
+    final body = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Center(child: capsule),
+    );
+
+    return Positioned(
+      top: top,
+      left: 0,
+      right: 0,
+      // 没有动作就整块放行点击：提示还在，用户也能直接点下面的按钮
+      child: hasAction
+          ? FadeTransition(opacity: _fade, child: body)
+          : IgnorePointer(
+              child: FadeTransition(opacity: _fade, child: body)),
+    );
+  }
 }

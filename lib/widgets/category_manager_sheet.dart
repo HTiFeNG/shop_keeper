@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
+import 'app_snackbar.dart';
 import 'category_name_dialog.dart';
 
 /// 分类管理面板：**拖拽一次到位**地调整分类顺序，并就地改名 / 删除。
@@ -81,9 +82,7 @@ class _CategoryManagerSheetState extends State<_CategoryManagerSheet> {
     if (!mounted) return;
     if (newName == null || newName == old) return;
     if (!widget.onRename(old, newName)) {
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(const SnackBar(content: Text('该分类已存在')));
+      showToastErr(context, '该分类已存在');
       return;
     }
     setState(() => _order[index] = newName);

@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../services/store_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_snackbar.dart';
 import 'product_manage_page.dart';
 import 'sales_page.dart';
 
@@ -56,12 +57,7 @@ class _RootPageState extends State<RootPage> {
       return;
     }
     _lastBackPress = now;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(const SnackBar(
-        content: Text('再按一次退出应用'),
-        duration: Duration(seconds: 2),
-      ));
+    showToast(context, '再按一次退出应用');
   }
 
   @override

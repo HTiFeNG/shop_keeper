@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../models/credit.dart';
 import '../services/store_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_snackbar.dart';
 import '../utils/date_utils.dart' as du;
 import '../utils/format.dart';
 
@@ -381,12 +382,7 @@ class _CreditPageState extends State<CreditPage> {
     if (ok == true) {
       store.settleCredit(c.id);
       if (mounted) {
-        ScaffoldMessenger.of(context)
-          ..hideCurrentSnackBar()
-          ..showSnackBar(SnackBar(
-            content: Text('已收「${c.customer}」¥${fmtPrice(c.amount)}'),
-            duration: const Duration(seconds: 3),
-          ));
+        showToast(context, '已收「${c.customer}」¥${fmtPrice(c.amount)}');
       }
     }
   }

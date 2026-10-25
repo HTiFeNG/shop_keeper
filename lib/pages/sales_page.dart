@@ -59,7 +59,7 @@ class _SalesPageState extends State<SalesPage>
   bool get _canScan => canUseCameraScanner;
 
   /// 删除行「已删除」SnackBar 的兜底关闭定时器（部分机型带 action 时不自动消失）
-  Timer? _snackTimer;
+  // 删除撤销的兜底定时器已随提示改造移除（见 app_snackbar.dart 的定时关闭）
 
   /// 明细列表滚动控制器（新增一行后要把视图滚到它那里）
   final ScrollController _listCtrl = ScrollController();
@@ -110,7 +110,6 @@ class _SalesPageState extends State<SalesPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _snackTimer?.cancel();
     _listCtrl.dispose();
     store.salePrefill.removeListener(_onPrefill);
     _tabCtrl.dispose();
@@ -244,7 +243,7 @@ class _SalesPageState extends State<SalesPage>
     store.upsertSaleItem(_date, item, deferSave: true);
   }
 
-  /// 删除一行 + 5 秒撤销（带兜底定时关闭，防止部分机型不自动消失）
+  /// 删除一行 + 5 秒撤销。
   ///
   /// `date` 必须在删除的当下就固定下来。旧实现在撤销回调里重新读 `_date`，
   /// 于是「删一行 → 5 秒内翻到另一天 → 点撤销」会把这一行还原到**新的一天**
@@ -253,26 +252,15 @@ class _SalesPageState extends State<SalesPage>
     final date = _date;
     store.deleteSaleItem(date, item.id);
     _rowKeys.remove(item.id);
-    _snackTimer?.cancel();
-    final messenger = ScaffoldMessenger.of(context);
-    messenger
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(
-        content: Text('已删除「${item.name.isEmpty ? '未命名商品' : item.name}」'),
-        duration: const Duration(seconds: 5),
-        action: SnackBarAction(
-          label: '撤销',
-          onPressed: () {
-            _snackTimer?.cancel();
-            messenger.hideCurrentSnackBar();
-            store.upsertSaleItem(date, item);
-          },
-        ),
-      ));
-    // 兜底：5 秒后强制关闭（无障碍/辅助模式下带 action 的 SnackBar 可能不自动消失）
-    _snackTimer = Timer(const Duration(seconds: 5), () {
-      if (mounted) messenger.hideCurrentSnackBar();
-    });
+    // 留 5 秒：撤销需要反应时间，不能按普通提示的 2 秒走。
+    // 提示本身带兜底定时关闭（见 app_snackbar.dart），这里不用再挂 Timer。
+    showToast(
+      context,
+      '已删除「${item.name.isEmpty ? '未命名商品' : item.name}」',
+      seconds: 5,
+      actionLabel: '撤销',
+      onAction: () => store.upsertSaleItem(date, item),
+    );
   }
 
   // ==================== 导出 / 备份 ====================
