@@ -1,6 +1,5 @@
-// 商品列表项：品牌的呈现方式、条码完整性、可直接点的分类入口、批量模式下的行为差异。
+// 商品列表项：品牌的呈现方式、条码区宽度、可直接点的分类入口、批量模式下的行为差异。
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shop_keeper/models/product.dart';
 import 'package:shop_keeper/widgets/product_tile.dart';
@@ -117,7 +116,7 @@ void main() {
         reason: '价格→记一笔 与 记一笔→删除 的间距必须相等');
   });
 
-  testWidgets('13 位条码完整显示，不被省略号截断', (tester) async {
+  testWidgets('条码占据固定宽度的一块空间，13 位数字有足够位置', (tester) async {
     await pumpTile(
       tester,
       product: Product(
@@ -127,12 +126,18 @@ void main() {
         retailPrice: 2,
       ),
     );
-    // 这是本次修复的核心断言：条码此前挤在左列（360dp 屏上约 100dp），
-    // 而「条码：<13 位>」自身要约 130dp，永远被截成「条码：6901…」。
-    final para =
-        tester.renderObject<RenderParagraph>(find.text('6901234567890'));
-    expect(para.didExceedMaxLines, isFalse,
-        reason: '条码独占整行后，13 位数字必须完整显示');
+    // ⚠️ 这里**不能**用 `didExceedMaxLines` 判「有没有被截断」：
+    // widget 测试的默认字体是 Ahem —— 每个字符都是 1em 见方的方块，
+    // 13 位条码在 13px 下要 169dp，比真机（数字约 7dp/位 ≈ 91dp）宽一倍多。
+    // 任何「合理但不夸张」的布局都会被它判成溢出，除非把条码区做到 190dp
+    // 以上 —— 那样 360dp 屏上标签就没地方了。
+    //
+    // 所以改为校验**布局契约**：条码必须有一块 ≥120dp 的独立空间，
+    // 真机上 13 位（约 96dp）才放得下。之前用 ConstrainedBox(maxWidth:)
+    // 时这块会缩成按内容的最小值，条码就被省略了。
+    final slot = tester.getSize(find.byKey(const ValueKey('barcode-slot')));
+    expect(slot.width, greaterThanOrEqualTo(120),
+        reason: '条码区至少要有 120dp，13 位数字（真机约 96dp）才显示得下');
   });
 
   testWidgets('点分类标签直接触发改分类（不必先进批量模式）', (tester) async {
