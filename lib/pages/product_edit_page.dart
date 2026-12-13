@@ -186,53 +186,27 @@ class _ProductEditPageState extends State<ProductEditPage> {
     );
   }
 
-  /// 拍照 / 选图 → 离线 OCR → 把认出来的文字填进**指定字段**。
+  /// 直接开相机拍照 → 离线 OCR → 把认出来的文字填进**指定字段**。
   ///
   /// [forBrand] 由点的是哪个按钮决定 —— 调用时就定好了目标，面板里不用再让
   /// 用户选一次「填名称还是品牌」。
+  ///
+  /// **不弹「拍照 / 相册」选择**：录新商品时手上就是那件货，中间多一问
+  /// 纯属挡路。（真要用现成的图，拍一张也一样。）
   Future<void> _recognize({required bool forBrand}) async {
     if (_recognizingFor != null) return;
     final picker = ImagePicker();
 
-    final source = await showModalBottomSheet<ImageSource>(
-      context: context,
-      backgroundColor: AppTheme.cardBackground,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.photo_camera_outlined),
-              title: const Text('拍一张'),
-              subtitle: const Text('对着商品包装、价签或手写标签'),
-              onTap: () => Navigator.pop(ctx, ImageSource.camera),
-            ),
-            ListTile(
-              leading: const Icon(Icons.photo_library_outlined),
-              title: const Text('从相册选'),
-              subtitle: const Text('挑一张已经拍好的照片'),
-              onTap: () => Navigator.pop(ctx, ImageSource.gallery),
-            ),
-            const SizedBox(height: 8),
-          ],
-        ),
-      ),
-    );
-    if (source == null || !mounted) return;
-
     XFile? file;
     try {
       file = await picker.pickImage(
-        source: source,
+        source: ImageSource.camera,
         // 认字用不着原图：2000px 足够，也能让识别快不少
         maxWidth: 2000,
         imageQuality: 90,
       );
     } catch (_) {
-      if (mounted) showToastErr(context, '打不开相机或相册，请检查权限');
+      if (mounted) showToastErr(context, '打不开相机，请检查权限');
       return;
     }
     if (file == null || !mounted) return;
