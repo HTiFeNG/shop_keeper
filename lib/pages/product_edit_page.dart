@@ -61,8 +61,10 @@ class _ProductEditPageState extends State<ProductEditPage> {
   /// 已成功保存（用于放行返回手势）
   bool _saved = false;
 
-  /// 正在识别文字（按钮转圈，同时防止连点重复识别）
-  bool _recognizing = false;
+  /// 正在识别哪个字段（null = 空闲）。
+  ///
+  /// 用具体字段而不是一个 bool：只有被点的那一个按钮转圈，另一个保持原样。
+  bool? _recognizingFor;
 
   /// 是否改过任何字段：返回时提醒，避免误划退出丢掉半天输入
   bool get _hasChanges {
@@ -153,12 +155,43 @@ class _ProductEditPageState extends State<ProductEditPage> {
 
   // ---------------- 删除（仅编辑模式） ----------------
 
-  /// 拍照 / 选图 → 离线 OCR → 让用户点选填进名称或品牌。
+  /// 输入框右侧的「拍照认字」按钮。点在名称旁 → 填名称；点在品牌旁 → 填品牌。
   ///
-  /// **不自动猜哪个是品牌**：包装上的字一大把（品牌、品名、净含量、广告语），
-  /// 靠规则猜经常猜错，猜错之后用户还得删掉重打，比手打更麻烦。列出来让他点
-  /// 一下就最省事，点错也只是改一个字段。
-  Future<void> _recognize() async {
+  /// 48dp 圆角块，和商品行里的操作按钮同一套视觉规格。
+  Widget _ocrBtn({required bool forBrand}) {
+    final busy = _recognizingFor == forBrand;
+    return SizedBox(
+      width: 48,
+      height: 48,
+      child: IconButton(
+        tooltip: forBrand ? '拍照识别品牌' : '拍照识别名称',
+        padding: EdgeInsets.zero,
+        constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+        style: IconButton.styleFrom(
+          backgroundColor: AppTheme.orangeSurface,
+          foregroundColor: AppTheme.primary,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+        icon: busy
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : const Icon(Icons.document_scanner_outlined, size: 20),
+        onPressed:
+            _recognizingFor != null ? null : () => _recognize(forBrand: forBrand),
+      ),
+    );
+  }
+
+  /// 拍照 / 选图 → 离线 OCR → 把认出来的文字填进**指定字段**。
+  ///
+  /// [forBrand] 由点的是哪个按钮决定 —— 调用时就定好了目标，面板里不用再让
+  /// 用户选一次「填名称还是品牌」。
+  Future<void> _recognize({required bool forBrand}) async {
+    if (_recognizingFor != null) return;
     final picker = ImagePicker();
 
     final source = await showModalBottomSheet<ImageSource>(
@@ -204,7 +237,7 @@ class _ProductEditPageState extends State<ProductEditPage> {
     }
     if (file == null || !mounted) return;
 
-    setState(() => _recognizing = true);
+    setState(() => _recognizingFor = forBrand);
     try {
       final lines = await OcrService.instance.recognizeLines(file.path);
       if (!mounted) return;
@@ -212,11 +245,14 @@ class _ProductEditPageState extends State<ProductEditPage> {
         showToastErr(context, '没认出文字，换个角度或光线再试');
         return;
       }
-      final picked = await OcrResultSheet.show(context, lines);
-      if (picked == null || !mounted) return;
-      final (text, asBrand) = picked;
+      final text = await OcrResultSheet.show(
+        context,
+        lines,
+        targetLabel: forBrand ? '品牌' : '名称',
+      );
+      if (text == null || !mounted) return;
       setState(() {
-        if (asBrand) {
+        if (forBrand) {
           _brandCtrl.text = text;
         } else {
           _nameCtrl.text = text;
@@ -225,7 +261,7 @@ class _ProductEditPageState extends State<ProductEditPage> {
     } catch (_) {
       if (mounted) showToastErr(context, '识别失败，请重试');
     } finally {
-      if (mounted) setState(() => _recognizing = false);
+      if (mounted) setState(() => _recognizingFor = null);
     }
   }
 
@@ -349,67 +385,46 @@ class _ProductEditPageState extends State<ProductEditPage> {
             ]),
             const SizedBox(height: 12),
             _card(children: [
-              // 识别入口放最上面：「打名字和品牌」正是这一步最烦的事
-              if (canUseOcr) ...[
-                InkWell(
-                  borderRadius: BorderRadius.circular(10),
-                  onTap: _recognizing ? null : _recognize,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 12, vertical: 10),
-                    decoration: BoxDecoration(
-                      color: AppTheme.orangeSurface,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                          color: AppTheme.primary.withValues(alpha: 0.28)),
-                    ),
-                    child: Row(
-                      children: [
-                        if (_recognizing)
-                          const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        else
-                          Icon(Icons.document_scanner_outlined,
-                              size: 18, color: AppTheme.primary),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            _recognizing
-                                ? '正在认字…'
-                                : '打名字太慢？拍一下，让 App 帮你认',
-                            style: TextStyle(
-                                fontSize: AppTheme.fontCaption,
-                                color: AppTheme.primaryText),
-                          ),
-                        ),
-                        if (!_recognizing)
-                          Icon(Icons.chevron_right,
-                              size: 18, color: AppTheme.primary),
-                      ],
+              _label('商品名称', required: true),
+              // 输入框右边那颗按钮就是「拍照认字」：点在名称旁 → 认出来的填名称
+              Row(
+                children: [
+                  Expanded(
+                    child: TextFormField(
+                      controller: _nameCtrl,
+                      decoration: _deco(hint: '请输入商品名称'),
+                      autofocus: !isEdit,
+                      textInputAction: TextInputAction.next,
+                      validator: (v) => (v == null || v.trim().isEmpty)
+                          ? '请输入商品名称'
+                          : null,
                     ),
                   ),
-                ),
-                const SizedBox(height: 16),
-              ],
-              _label('商品名称', required: true),
-              TextFormField(
-                controller: _nameCtrl,
-                decoration: _deco(hint: '请输入商品名称'),
-                autofocus: !isEdit,
-                textInputAction: TextInputAction.next,
-                validator: (v) =>
-                    (v == null || v.trim().isEmpty) ? '请输入商品名称' : null,
+                  if (canUseOcr) ...[
+                    const SizedBox(width: 8),
+                    _ocrBtn(forBrand: false),
+                  ],
+                ],
               ),
               const SizedBox(height: 16),
               _label('类别'),
               _categoryDropdown(),
               const SizedBox(height: 16),
               _label('品牌'),
-              TextFormField(
-                  controller: _brandCtrl, decoration: _deco(hint: '请输入品牌')),
+              // 点在品牌旁 → 认出来的填品牌
+              Row(
+                children: [
+                  Expanded(
+                    child: TextFormField(
+                        controller: _brandCtrl,
+                        decoration: _deco(hint: '请输入品牌')),
+                  ),
+                  if (canUseOcr) ...[
+                    const SizedBox(width: 8),
+                    _ocrBtn(forBrand: true),
+                  ],
+                ],
+              ),
               const SizedBox(height: 16),
               _label('条码'),
               Row(
