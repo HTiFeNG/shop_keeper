@@ -44,6 +44,18 @@ android {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")
+
+            // 挂上自定义的 keep / dontwarn 规则。
+            // `proguardFiles(...)` 是**追加**（不是 setProguardFiles 那种覆盖），
+            // 所以 Flutter 插件自己注入的规则仍然生效。
+            //
+            // 需要它是因为 google_mlkit_text_recognition 的 Dart 层引用了 5 种文字
+            // 系统的 Options 类，而我们只装了中文那一份 —— 其余 3 个在 R8 眼里是
+            // 「缺失类」，会让 minifyReleaseWithR8 直接失败。详见 proguard-rules.pro。
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
 }
