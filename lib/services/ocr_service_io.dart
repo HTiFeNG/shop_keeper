@@ -1,5 +1,7 @@
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 
+import '../utils/ocr_text.dart';
+
 /// 图片文字识别（离线，ML Kit 中文模型）。
 ///
 /// 用途：录商品时不用一个字一个字打 —— 拍一下包装 / 价签 / 手写标签，
@@ -35,36 +37,13 @@ class OcrService {
     final lines = <String>[];
     for (final block in result.blocks) {
       for (final line in block.lines) {
-        final text = normalize(line.text);
-        // 跳过噪声：单字符多是图标/边框误识别，超长行多是排版粘连
-        if (text.length < 2 || text.length > 40) continue;
+        final text = normalizeOcrLine(line.text);
+        // 噪声行（单字符 / 超长粘连 / 纯符号）在这里丢掉
+        if (!isUsefulOcrLine(text)) continue;
         if (seen.add(text)) lines.add(text);
       }
     }
     return lines;
-  }
-
-  /// 规整一行：全角转半角、压缩空白、去掉首尾装饰符号。
-  ///
-  /// 包装上的文字常带「·」「|」「—」之类的装饰，直接塞进输入框很难看，
-  /// 统一清掉两端的就行（中间的保留，比如「净含量·550ml」）。
-  static String normalize(String raw) {
-    final buf = StringBuffer();
-    for (final rune in raw.runes) {
-      var ch = String.fromCharCode(rune);
-      final code = ch.codeUnitAt(0);
-      // 全角 ASCII（！～）转半角，否则「５５０ｍｌ」这种没法搜也没法读
-      if (code >= 0xFF01 && code <= 0xFF5E) {
-        ch = String.fromCharCode(code - 0xFEE0);
-      }
-      buf.write(ch);
-    }
-    return buf
-        .toString()
-        .replaceAll(RegExp(r'[\u3000\s]+'), ' ')
-        .replaceAll(RegExp(r'^[\s·•・*#_—\-|:：]+'), '')
-        .replaceAll(RegExp(r'[\s·•・*#_—\-|:：]+$'), '')
-        .trim();
   }
 
   /// 释放原生资源。App 由系统回收，正常流程不必显式调用；
