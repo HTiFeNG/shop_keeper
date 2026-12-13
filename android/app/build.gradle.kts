@@ -57,3 +57,12 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    // ML Kit 中文文字识别模型。
+    //
+    // ⚠️ google_mlkit_text_recognition **默认只内置 Latin 识别**，不加这一行
+    // 中文会认成乱码（看上去像「识别失败」）。代价是安装包 +约 15MB。
+    // 只加中文：日/韩/天城体用不上，加一个就多一份体积。
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+}

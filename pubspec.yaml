@@ -2,7 +2,7 @@ name: shop_keeper
 description: "店铺管家 —— 商品管理 × 营业额记录，一站式守店工具（Android + Web）。"
 publish_to: 'none' # 仅本地使用，不发布到 pub.dev
 
-version: 5.1.1+24
+version: 5.2.0+25
 
 environment:
   sdk: ^3.13.0
@@ -18,6 +18,17 @@ dependencies:
 
   # 摄像头扫码（条码/二维码，仅 Android/iOS；Web 端降级提示）
   mobile_scanner: ^7.0.1
+
+  # 离线文字识别（ML Kit 中文 OCR）。录商品时拍一下包装/价签，把认出来的文字
+  # 点选填入名称和品牌，省掉一个字一个字打。
+  # ⚠️ 中文模型不是这个包自带的，必须在 android/app/build.gradle.kts 里额外加
+  # com.google.mlkit:text-recognition-chinese，否则只能认拉丁字母。
+  # ⚠️ 没有 Web 实现 —— 已用 conditional export 隔离（services/ocr_service.dart）。
+  google_mlkit_text_recognition: ^1.0.3
+
+  # 拍照 / 从相册选图（OCR 的输入来源）。
+  # Android 13+ 走系统相册选择器，不需要申请存储权限。
+  image_picker: ^1.2.4
 
   # 文件导出后调起系统分享（Android 端 Excel/CSV/备份文件分享）
   share_plus: ^11.0.0

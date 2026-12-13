@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../models/product.dart';
+import '../services/ocr_service.dart';
 import '../services/store_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_snackbar.dart';
+import '../widgets/ocr_result_sheet.dart';
 import '../utils/format.dart';
 import '../utils/platform.dart';
 import '../widgets/scan_page.dart';
@@ -57,6 +60,9 @@ class _ProductEditPageState extends State<ProductEditPage> {
 
   /// 已成功保存（用于放行返回手势）
   bool _saved = false;
+
+  /// 正在识别文字（按钮转圈，同时防止连点重复识别）
+  bool _recognizing = false;
 
   /// 是否改过任何字段：返回时提醒，避免误划退出丢掉半天输入
   bool get _hasChanges {
@@ -146,6 +152,82 @@ class _ProductEditPageState extends State<ProductEditPage> {
   }
 
   // ---------------- 删除（仅编辑模式） ----------------
+
+  /// 拍照 / 选图 → 离线 OCR → 让用户点选填进名称或品牌。
+  ///
+  /// **不自动猜哪个是品牌**：包装上的字一大把（品牌、品名、净含量、广告语），
+  /// 靠规则猜经常猜错，猜错之后用户还得删掉重打，比手打更麻烦。列出来让他点
+  /// 一下就最省事，点错也只是改一个字段。
+  Future<void> _recognize() async {
+    final picker = ImagePicker();
+
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      backgroundColor: AppTheme.cardBackground,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('拍一张'),
+              subtitle: const Text('对着商品包装、价签或手写标签'),
+              onTap: () => Navigator.pop(ctx, ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('从相册选'),
+              subtitle: const Text('挑一张已经拍好的照片'),
+              onTap: () => Navigator.pop(ctx, ImageSource.gallery),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (source == null || !mounted) return;
+
+    XFile? file;
+    try {
+      file = await picker.pickImage(
+        source: source,
+        // 认字用不着原图：2000px 足够，也能让识别快不少
+        maxWidth: 2000,
+        imageQuality: 90,
+      );
+    } catch (_) {
+      if (mounted) showToastErr(context, '打不开相机或相册，请检查权限');
+      return;
+    }
+    if (file == null || !mounted) return;
+
+    setState(() => _recognizing = true);
+    try {
+      final lines = await OcrService.instance.recognizeLines(file.path);
+      if (!mounted) return;
+      if (lines.isEmpty) {
+        showToastErr(context, '没认出文字，换个角度或光线再试');
+        return;
+      }
+      final picked = await OcrResultSheet.show(context, lines);
+      if (picked == null || !mounted) return;
+      final (text, asBrand) = picked;
+      setState(() {
+        if (asBrand) {
+          _brandCtrl.text = text;
+        } else {
+          _nameCtrl.text = text;
+        }
+      });
+    } catch (_) {
+      if (mounted) showToastErr(context, '识别失败，请重试');
+    } finally {
+      if (mounted) setState(() => _recognizing = false);
+    }
+  }
 
   /// 「记一笔销售」：把该商品预填到首页今天的一行里，并回到首页。
   ///
@@ -267,6 +349,51 @@ class _ProductEditPageState extends State<ProductEditPage> {
             ]),
             const SizedBox(height: 12),
             _card(children: [
+              // 识别入口放最上面：「打名字和品牌」正是这一步最烦的事
+              if (canUseOcr) ...[
+                InkWell(
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: _recognizing ? null : _recognize,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: AppTheme.orangeSurface,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                          color: AppTheme.primary.withValues(alpha: 0.28)),
+                    ),
+                    child: Row(
+                      children: [
+                        if (_recognizing)
+                          const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        else
+                          Icon(Icons.document_scanner_outlined,
+                              size: 18, color: AppTheme.primary),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _recognizing
+                                ? '正在认字…'
+                                : '打名字太慢？拍一下，让 App 帮你认',
+                            style: TextStyle(
+                                fontSize: AppTheme.fontCaption,
+                                color: AppTheme.primaryText),
+                          ),
+                        ),
+                        if (!_recognizing)
+                          Icon(Icons.chevron_right,
+                              size: 18, color: AppTheme.primary),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+              ],
               _label('商品名称', required: true),
               TextFormField(
                 controller: _nameCtrl,
