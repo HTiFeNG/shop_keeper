@@ -21,7 +21,7 @@ import '../widgets/scan_page.dart';
 import 'credit_page.dart';
 import 'monthly_stats_page.dart';
 import 'sales_search_page.dart';
-import 'sync_settings_page.dart';
+import 'backup_sync_page.dart';
 
 /// 营业额首页（Tab 1）。
 ///
@@ -317,9 +317,9 @@ class _SalesPageState extends State<SalesPage>
         .push(MaterialPageRoute(builder: (_) => const CreditPage()));
   }
 
-  void _openSync() {
+  void _openBackupSync() {
     Navigator.of(context)
-        .push(MaterialPageRoute(builder: (_) => const SyncSettingsPage()));
+        .push(MaterialPageRoute(builder: (_) => const BackupSyncPage()));
   }
 
   /// 启动时检查云端是否有更新的备份（只提示，不静默覆盖本地）
@@ -404,9 +404,8 @@ class _SalesPageState extends State<SalesPage>
             tooltip: '更多',
             icon: const Icon(Icons.more_vert),
             onSelected: (v) {
-              if (v == 'backup') _exportBackup();
               if (v == 'credits') _openCredits();
-              if (v == 'sync') _openSync();
+              if (v == 'backupSync') _openBackupSync();
             },
             itemBuilder: (_) => [
               PopupMenuItem(
@@ -424,24 +423,17 @@ class _SalesPageState extends State<SalesPage>
                   ),
                 ),
               ),
+              // 备份与同步**只有一个门**：本地文件导出 / 恢复、坚果云上传 / 恢复
+              // 都在这一页（以前这里拆成「跨端同步」+「备份全部数据」两项，
+              // 加上商品页的备份菜单，同一个动做有三个入口）
               const PopupMenuItem(
-                value: 'sync',
+                value: 'backupSync',
                 child: ListTile(
                   dense: true,
                   contentPadding: EdgeInsets.zero,
                   leading: Icon(Icons.cloud_sync_outlined),
-                  title: Text('跨端同步（坚果云）'),
-                  subtitle: Text('手机与电脑共用同一份数据'),
-                ),
-              ),
-              const PopupMenuItem(
-                value: 'backup',
-                child: ListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.backup_outlined),
-                  title: Text('备份全部数据'),
-                  subtitle: Text('导出为文件，换机/重装可恢复'),
+                  title: Text('备份与同步'),
+                  subtitle: Text('本地备份文件 / 坚果云跨端同步'),
                 ),
               ),
             ],

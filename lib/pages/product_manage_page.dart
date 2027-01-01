@@ -16,8 +16,8 @@ import '../widgets/category_name_dialog.dart';
 import '../widgets/category_picker_sheet.dart';
 import '../widgets/category_sidebar.dart';
 import '../widgets/product_tile.dart';
-import '../widgets/restore_confirm.dart';
 import '../widgets/scan_page.dart';
+import 'backup_sync_page.dart';
 import 'product_edit_page.dart';
 
 /// 商品管理页（Tab 2）
@@ -266,123 +266,10 @@ class _ProductManagePageState extends State<ProductManagePage> {
     }
   }
 
-  /// 备份全部数据（商品 + 分类 + 销售记录）
-  Future<void> _backup() async {
-    try {
-      final handedOff =
-          await ExportService.exportBackup(store.exportBackup());
-      if (!handedOff) {
-        // 用户在分享面板里取消了：不能记成「已备份」（否则「N 天没备份」
-        // 的提醒会消失，而用户手上其实没有文件）。
-        _toastErr('备份没有保存。请重试，并在分享面板里选「保存到文件」',
-            retry: _backup);
-        return;
-      }
-      store.markBackedUp();
-      _toast('备份已导出，请把这个文件保存好');
-    } catch (_) {
-      _toastErr('备份没成功，请检查手机存储空间后重试', retry: _backup);
-    }
-  }
-
-  /// 从备份文件恢复
-  ///
-  /// 流程：选文件 → **先预览内容**（商品/天数/明细条数/导出时间）→ 二次确认
-  /// → 恢复 → 告知结果，并支持一键撤销回恢复前的状态。
-  Future<void> _restore() async {
-    try {
-      final result = await FilePicker.platform.pickFiles(
-        type: FileType.any,
-        withData: true,
-      );
-      // 用 first 而不是 single：多选 / 空选时 single 会抛异常，
-      // 而这里被 catch 成「文件读不出来」，会把用户引到错误的方向。
-      final files = result?.files;
-      if (files == null || files.isEmpty) return;
-      final bytes = files.first.bytes;
-      if (bytes == null) return;
-      final text = utf8.decode(bytes, allowMalformed: true);
-
-      final preview = store.previewBackup(text);
-      if (preview == null) {
-        _toastErr('这不是店铺管家的备份文件，请重新选择');
-        return;
-      }
-      if (!mounted) return;
-
-      final when = preview.exportedAt == null
-          ? '未记录'
-          : preview.exportedAt!.replaceFirst('T', ' ').split('.').first;
-      final ok = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('确认恢复'),
-          content: Text('这份备份包含：\n'
-              '· ${preview.productCount} 个商品\n'
-              '· ${preview.dayCount} 天的营业额（共 ${preview.itemCount} 条明细）\n'
-              '· 导出时间：$when\n\n'
-              '恢复会用上面的内容【完全覆盖】现在的数据。\n'
-              '不用担心选错：恢复前会自动存一份当前数据，之后可以一键撤销。'),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('取消')),
-            FilledButton(
-              style:
-                  FilledButton.styleFrom(backgroundColor: AppTheme.priceRed),
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('确认恢复'),
-            ),
-          ],
-        ),
-      );
-      if (ok != true) return;
-
-      var r = await store.importBackup(text);
-      if (!mounted) return;
-      // 备份缺少本机现有的数据（欠账 / 营业额）：默认拒绝，问过用户再重来
-      if (r.needsConfirm) {
-        if (!await confirmRestoreLoss(context, r)) return;
-        r = await store.importBackup(text, allowDataLoss: true);
-        if (!mounted) return;
-      }
-      if (!r.ok) {
-        _toastErr('恢复失败：${r.reason}');
-        return;
-      }
-      final skipped = r.skipped > 0 ? '，跳过 ${r.skipped} 条坏数据' : '';
-      _toastErr('恢复完成：${r.productCount} 个商品、${r.dayCount} 天记录$skipped'
-          '（如需反悔可点「撤销恢复」）');
-    } catch (_) {
-      _toastErr('文件读不出来，请确认选的是备份文件（.json）');
-    }
-  }
-
-  /// 撤销上一次恢复
-  Future<void> _undoRestore() async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('撤销恢复'),
-        content: const Text('将数据还原成上一次恢复之前的样子。确定吗？'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消')),
-          FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('撤销恢复')),
-        ],
-      ),
-    );
-    if (ok != true) return;
-    final done = await store.undoLastRestore();
-    if (!mounted) return;
-    if (done) {
-      _toast('已恢复到上一次恢复之前的状态');
-    } else {
-      _toastErr('恢复之前没有可用的快照，无法撤销');
-    }
+  /// 打开「备份与同步」页 —— 备份 / 恢复 / 撤销 / 坚果云同步 全在里面
+  void _openBackupSync() {
+    Navigator.of(context)
+        .push(MaterialPageRoute(builder: (_) => const BackupSyncPage()));
   }
 
   // 提示统一走 lib/widgets/app_snackbar.dart（三个页面共用一份实现），
@@ -585,45 +472,13 @@ class _ProductManagePageState extends State<ProductManagePage> {
               child: const Text('取消', style: TextStyle(fontSize: AppTheme.fontLabel)),
             )
           else ...[
-            PopupMenuButton<String>(
-              tooltip: '数据备份与恢复',
-              icon: Icon(Icons.backup_outlined,
-                  color: AppTheme.textSecondary),
-              onSelected: (v) {
-                if (v == 'backup') _backup();
-                if (v == 'restore') _restore();
-                if (v == 'undoRestore') _undoRestore();
-              },
-              itemBuilder: (_) => [
-                const PopupMenuItem(
-                  value: 'backup',
-                  child: ListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.upload_outlined),
-                    title: Text('备份全部数据'),
-                  ),
-                ),
-                const PopupMenuItem(
-                  value: 'restore',
-                  child: ListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.download_outlined),
-                    title: Text('从备份恢复'),
-                  ),
-                ),
-                if (store.hasRestoreSnapshot)
-                  const PopupMenuItem(
-                    value: 'undoRestore',
-                    child: ListTile(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      leading: Icon(Icons.undo),
-                      title: Text('撤销上次恢复'),
-                    ),
-                  ),
-              ],
+            // 备份 / 恢复 / 云端同步统一在「备份与同步」页（BackupSyncPage）。
+            // 这里只留一个入口 —— 以前这个菜单和首页的「更多」菜单各有一套，
+            // 同一个动作三个入口，用户不知道点哪个。
+            IconButton(
+              tooltip: '备份与同步',
+              icon: Icon(Icons.backup_outlined, color: AppTheme.textSecondary),
+              onPressed: _openBackupSync,
             ),
             IconButton(
               tooltip: '批量操作（多选后移动分类 / 删除）',

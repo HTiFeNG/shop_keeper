@@ -6,7 +6,6 @@ import '../services/store_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/date_utils.dart' as du;
 import '../widgets/app_snackbar.dart';
-import '../widgets/restore_confirm.dart';
 
 /// 坚果云同步设置。
 ///
@@ -71,125 +70,8 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
     r.ok ? _toast(r.message) : _toastErr(r.message);
   }
 
-  Future<void> _upload({bool force = false}) async {
-    _update(_currentConfig);
-    if (store.products.isEmpty && store.sales.isEmpty && store.credits.isEmpty) {
-      _toastErr('本机还没有任何数据，没什么可上传的');
-      return;
-    }
-    setState(() => _busy = '正在上传…');
-    var r = await store.syncUpload(force: force);
-    if (!mounted) return;
-
-    // 云端那份被别的设备改过 → 先问清楚，别把别人的数据直接覆盖掉
-    if (r.needsOverwriteConfirm) {
-      setState(() => _busy = null);
-      final go = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('云端有别人写过的一份'),
-          content: Text('${r.message}\n\n'
-              '如果先「从云端恢复」，拿到的是那一份；\n'
-              '如果继续上传，云端那份会被本机的数据覆盖（不可撤销）。'),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('取消')),
-            FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: AppTheme.priceRed),
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('仍要覆盖云端'),
-            ),
-          ],
-        ),
-      );
-      if (go != true || !mounted) return;
-      setState(() => _busy = '正在上传…');
-      r = await store.syncUpload(force: true);
-      if (!mounted) return;
-    }
-
-    setState(() => _busy = null);
-    if (r.ok) {
-      _toast('已上传到云端。另一台设备打开「从云端恢复」就能拿到这份数据');
-    } else {
-      _toastErr(r.message, retry: _upload);
-    }
-  }
-
-  Future<void> _download() async {
-    _update(_currentConfig);
-    setState(() => _busy = '正在读取云端备份…');
-    try {
-      final file = await store.fetchRemote();
-      if (!mounted) return;
-      setState(() => _busy = null);
-
-      if (file == null) {
-        _toastErr('云端还没有备份文件，请先在本机点「上传到云端」');
-        return;
-      }
-      final preview = store.previewBackup(file.content);
-      if (preview == null) {
-        _toastErr('云端那份文件不是店铺管家的备份，已取消');
-        return;
-      }
-      final when = preview.exportedAt == null
-          ? '未记录'
-          : preview.exportedAt!.replaceFirst('T', ' ').split('.').first;
-
-      final ok = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('从云端恢复'),
-          content: Text('云端备份包含：\n'
-              '· ${preview.productCount} 个商品\n'
-              '· ${preview.dayCount} 天的营业额（共 ${preview.itemCount} 条明细）\n'
-              '· ${preview.creditCount} 笔欠账\n'
-              '· 云端保存时间：$when\n\n'
-              '恢复会用云端的【完全覆盖】本机数据。\n'
-              '不用担心：恢复前会自动存一份当前数据，之后可以一键撤销。'),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('取消')),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('确认恢复'),
-            ),
-          ],
-        ),
-      );
-      if (ok != true || !mounted) return;
-
-      setState(() => _busy = '正在恢复…');
-      var r = await store.applyRemote(file.content);
-      if (!mounted) return;
-      // 备份缺少本机现有的数据（欠账 / 营业额）：默认拒绝，问过用户再重来
-      if (r.needsConfirm) {
-        setState(() => _busy = null);
-        if (!await confirmRestoreLoss(context, r)) return;
-        setState(() => _busy = '正在恢复…');
-        r = await store.applyRemote(file.content, allowDataLoss: true);
-        if (!mounted) return;
-      }
-      setState(() => _busy = null);
-      if (r.ok) {
-        _toast('已从云端恢复：${r.productCount} 个商品、${r.dayCount} 天记录'
-            '（如需反悔可到「商品 → 备份与恢复 → 撤销上次恢复」）');
-      } else {
-        _toastErr('恢复失败：${r.reason}');
-      }
-    } on SyncException catch (e) {
-      if (!mounted) return;
-      setState(() => _busy = null);
-      _toastErr(e.message, retry: _download);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _busy = null);
-      _toastErr('同步出错：$e', retry: _download);
-    }
-  }
+  // 上传 / 下载 已移到「备份与同步」页（BackupSyncPage）—— 这里只保留
+  // 账号配置与连接测试。
 
   // ==================== 提示 ====================
 
@@ -208,7 +90,7 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
     return Scaffold(
       backgroundColor: AppTheme.background,
       appBar: AppBar(
-        title: const Text('跨端同步'),
+        title: const Text('坚果云账号'),
         centerTitle: false,
       ),
       body: ListView(
@@ -470,25 +352,11 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
             icon: const Icon(Icons.wifi_tethering, size: 20),
             label: const Text('测试连接', style: TextStyle(fontSize: AppTheme.fontBody)),
           ),
+          // 上传 / 从云端恢复 已统一到「备份与同步」页 —— 这个页面只管账号配置，
+          // 不再放第二个上传入口（同一件事两个门，用户不知道点哪个）。
           const SizedBox(height: 10),
-          FilledButton.icon(
-            onPressed: (_busy != null || !configured) ? null : _upload,
-            icon: const Icon(Icons.cloud_upload_outlined, size: 20),
-            label: const Text('上传到云端（本机 → 云端）',
-                style: TextStyle(fontSize: AppTheme.fontBody)),
-          ),
-          const SizedBox(height: 10),
-          OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(
-              foregroundColor: AppTheme.primaryText,
-              side: const BorderSide(color: AppTheme.primary),
-              minimumSize: const Size(0, 48),
-            ),
-            onPressed: (_busy != null || !configured) ? null : _download,
-            icon: const Icon(Icons.cloud_download_outlined, size: 20),
-            label: const Text('从云端恢复（云端 → 本机）',
-                style: TextStyle(fontSize: AppTheme.fontBody)),
-          ),
+          Text('上传 / 从云端恢复 请到「备份与同步」页',
+              style: AppTheme.caption, textAlign: TextAlign.center),
           if (!configured) ...[
             const SizedBox(height: 8),
             Text('填好账号和应用密码后即可使用',

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -19,19 +21,30 @@ class RootPage extends StatefulWidget {
   State<RootPage> createState() => _RootPageState();
 }
 
-class _RootPageState extends State<RootPage> {
+class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
   int _tab = 0;
 
   /// 上一次按返回键的时间戳（用于「再按一次退出」两级容错）
   DateTime? _lastBackPress;
 
+  StoreService get store => StoreService.instance;
+
   @override
   void initState() {
     super.initState();
-    final store = StoreService.instance;
+    WidgetsBinding.instance.addObserver(this);
     store.load();
     // 商品页发起「记一笔」→ 切到营业额首页（SalesPage 监听 salePrefill 消费）
     store.salePrefill.addListener(_onPrefill);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 切到后台 = 用户「离开」了（退出前的最后一步）：先把数据推一份到云端。
+    // 监听 paused 而不是 inactive —— 后者太频繁（下拉通知栏 / 来电都会触发）。
+    if (state == AppLifecycleState.paused) {
+      unawaited(store.autoUploadOnExit());
+    }
   }
 
   void _onPrefill() {
@@ -53,15 +66,29 @@ class _RootPageState extends State<RootPage> {
     final last = _lastBackPress;
     if (last != null && now.difference(last) < const Duration(milliseconds: 2500)) {
       _lastBackPress = null; // 退出前重置，避免退出动画期间误判
-      SystemNavigator.pop();
+      _exitApp();
       return;
     }
     _lastBackPress = now;
     showToast(context, '再按一次退出应用');
+    // 「再按一次退出」的提示一出来就开始后台上传 —— 用户可能直接切走，
+    // 不按第二次。这比等到真退出时才传更可靠。
+    unawaited(store.autoUploadOnExit());
+  }
+
+  /// 真正退出：尽量先上传，再退出（最多等 2 秒）。
+  ///
+  /// 2 秒上限是有意的：网络差时宁可少等，不能让「退出」看起来像卡死。
+  /// 兜底是上一次按键就已经发起的那次上传。
+  Future<void> _exitApp() async {
+    await store.autoUploadOnExit().timeout(const Duration(seconds: 2),
+        onTimeout: () {});
+    await SystemNavigator.pop();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     StoreService.instance.salePrefill.removeListener(_onPrefill);
     super.dispose();
   }

@@ -208,7 +208,8 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('跨端同步设置页可以从「更多」菜单进入并渲染', (tester) async {
+  testWidgets('「备份与同步」可以从「更多」菜单进入并渲染（所有备份入口统一到这一页）',
+      (tester) async {
     // 这一页内容较高，用加高的视口避免依赖滚动定位（滚动会让断言变脆）
     tester.view.physicalSize = const Size(1080, 3600);
     tester.view.devicePixelRatio = 3.0;
@@ -218,12 +219,20 @@ void main() {
 
     await tester.tap(find.byIcon(Icons.more_vert));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('跨端同步（坚果云）'));
+    // 以前「更多」里拆成「跨端同步（坚果云）」+「备份全部数据」两项，
+    // 加上商品页的备份菜单，同一件事三个入口 —— 现在统一为这一项
+    expect(find.text('跨端同步（坚果云）'), findsNothing);
+    expect(find.text('备份全部数据'), findsNothing);
+    await tester.tap(find.text('备份与同步'));
     await tester.pumpAndSettle();
 
-    expect(find.text('跨端同步'), findsOneWidget);
-    expect(find.text('怎么拿到应用密码'), findsOneWidget);
-    expect(find.text('测试连接'), findsOneWidget);
+    expect(find.text('备份与同步'), findsWidgets);
+    expect(find.text('云端同步（坚果云）'), findsOneWidget);
+    expect(find.text('本地备份文件'), findsOneWidget);
+    // 本地文件的三个动作
+    expect(find.text('导出备份文件'), findsOneWidget);
+    expect(find.text('从文件恢复'), findsOneWidget);
+    // 云端的两个动作也在这里（以前散在坚果云设置页）
     expect(find.text('上传到云端（本机 → 云端）'), findsOneWidget);
     expect(find.text('从云端恢复（云端 → 本机）'), findsOneWidget);
     expect(tester.takeException(), isNull);

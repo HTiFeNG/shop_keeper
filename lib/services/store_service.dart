@@ -1166,6 +1166,28 @@ class StoreService extends ChangeNotifier {
     return r;
   }
 
+  /// 退出 / 切后台时的自动上传（**尽力而为、静默失败**）。
+  ///
+  /// 只做**安全**上传：不带 force —— 云端若被别的设备改过（`conflict`），
+  /// 直接放弃，绝不覆盖（那会悄悄把别处的新数据冲掉）。
+  /// 不弹提示：这是后台行为，用户在退出时不该被报错打扰。
+  ///
+  /// 30 秒内同步过就跳过：避免「按返回 → 按 Home → 锁屏」连着传三次。
+  Future<void> autoUploadOnExit() async {
+    if (kIsWeb || !syncConfig.isConfigured) return;
+    if (products.isEmpty && sales.isEmpty && credits.isEmpty) return;
+    final last = lastSyncAt;
+    if (last != null &&
+        DateTime.now().difference(last) < const Duration(seconds: 30)) {
+      return;
+    }
+    try {
+      await syncUpload();
+    } catch (_) {
+      // 网络 / 配置问题一律静默 —— 退出路径不该因为上传失败卡住或弹错
+    }
+  }
+
   /// 拉取远端备份文本（不落地）。远端不存在返回 null。
   /// 失败抛 [SyncException]（带一句人话）。
   Future<RemoteFile?> fetchRemote() async {
