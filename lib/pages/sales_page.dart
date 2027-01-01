@@ -279,23 +279,7 @@ class _SalesPageState extends State<SalesPage>
     }
   }
 
-  Future<void> _exportBackup() async {
-    try {
-      final handedOff =
-          await ExportService.exportBackup(store.exportBackup());
-      if (!handedOff) {
-        // 用户在分享面板里取消了：不能记成「已备份」，否则「N 天没备份」的
-        // 提醒会消失，而用户手上其实没有文件。
-        _toastErr('备份没有保存。请重试，并在分享面板里选「保存到文件」',
-            retry: _exportBackup);
-        return;
-      }
-      store.markBackedUp();
-      _toast('备份已导出，请把这个文件保存好');
-    } catch (_) {
-      _toastErr('备份没成功，请检查手机存储空间后重试', retry: _exportBackup);
-    }
-  }
+  // 备份导出已统一到「备份与同步」页（BackupSyncPage），这里不再保留副本。
 
   // ==================== 查账 / 欠账 / 跨端同步 ====================
 
@@ -650,27 +634,9 @@ class _SalesPageState extends State<SalesPage>
         text: '${store.saveError}（最近的改动可能没写进手机）',
       ));
     }
-    // 备份提醒只对「已经有数据」的用户显示，避免新装用户被反复打扰
-    if (store.products.isNotEmpty) {
-      final days = store.daysSinceBackup;
-      if (days == null) {
-        out.add(_banner(
-          icon: Icons.backup_outlined,
-          color: AppTheme.primaryText,
-          text: '还没有备份过。数据只存在这台手机里，建议现在就备份一次。',
-          action: _exportBackup,
-          actionLabel: '立即备份',
-        ));
-      } else if (days >= 7) {
-        out.add(_banner(
-          icon: Icons.backup_outlined,
-          color: AppTheme.primaryText,
-          text: '已经 $days 天没备份了，建议现在备份一次。',
-          action: _exportBackup,
-          actionLabel: '立即备份',
-        ));
-      }
-    }
+    // 「还没备份过 / N 天没备份」的提醒已按用户要求去掉：
+    // 用户自己知道要备份，这条横幅每天挡在首页顶部反而烦 —— 需要时到
+    // 「备份与同步」页手动导出或上传即可。
     return out;
   }
 
