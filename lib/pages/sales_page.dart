@@ -103,7 +103,8 @@ class _SalesPageState extends State<SalesPage>
       _syncToday();
       _onPrefill();
       _maybeAskSampleData();
-      _checkRemoteBackup();
+      // 启动时的云端比对已改由 RootPage 的 autoSyncOnStart 负责（自动同步，
+      // 谁新用谁）—— 这里不再跑旧的「只提示」检查。
     });
   }
 
@@ -306,10 +307,8 @@ class _SalesPageState extends State<SalesPage>
         .push(MaterialPageRoute(builder: (_) => const BackupSyncPage()));
   }
 
-  /// 启动时检查云端是否有更新的备份（只提示，不静默覆盖本地）
-  Future<void> _checkRemoteBackup() async {
-    await store.checkRemote();
-  }
+  // 启动时的云端比对已移交 RootPage 的 autoSyncOnStart（自动双向同步）——
+  // 旧的「只提示」版本（store.checkRemote）保留在服务层但不再从页面调用。
 
   /// 应用启动时挂起的云端备份 → 用户确认后恢复
   Future<void> _applyRemoteBackup() async {

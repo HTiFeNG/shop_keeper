@@ -1229,12 +1229,83 @@ class StoreService extends ChangeNotifier {
     return r;
   }
 
+  /// 启动时自动双向同步：**谁新用谁**。
+  ///
+  /// 用户要求（2027-01-02）：进入 App 时跟云端比一次 ——
+  /// - 云端更新 → 自动下载并恢复
+  /// - 本地更新 → 自动上传
+  /// - 一样 → 不动
+  ///
+  /// 与旧的 [checkRemote]（只提示、不覆盖）不同：这里**直接执行**。
+  /// 所以加了三道刹车：
+  /// 1. 云端备份「不完整」时**绝不自动覆盖** —— `applyRemote` 默认
+  ///    `allowDataLoss: false`，缺欠账 / 营业额会返回 `needsConfirm`，
+  ///    此时只记一条 `lastSyncError`，留给用户到「备份与同步」页手动处理；
+  /// 2. 上传用 `force: true`（本地确实更新才走到这一步，不是盲盖）；
+  /// 3. 任何网络 / 配置异常静默 —— 不能因为一次断网让启动弹错或卡住。
+  Future<void> autoSyncOnStart() async {
+    if (kIsWeb || !syncConfig.isConfigured || !syncConfig.autoSync) return;
+    if (products.isEmpty && sales.isEmpty && credits.isEmpty) return;
+
+    try {
+      final mtime = await NutstoreSync.remoteModified(syncConfig);
+
+      // 云端还没有备份文件 → 直接上传
+      if (mtime == null) {
+        await syncUpload();
+        return;
+      }
+
+      final file = await NutstoreSync.download(syncConfig);
+      if (file == null) return;
+      final preview = previewBackup(file.content);
+      if (preview == null) return; // 云端那份不是有效备份，不碰
+
+      final localAt = lastBackupAt;
+      final remoteAt = preview.exportedAt == null
+          ? null
+          : DateTime.tryParse(preview.exportedAt!);
+
+      // 本地从没备份过 → 以云端为准
+      if (localAt == null) {
+        if (remoteAt != null) await _applyRemoteQuietly(file.content);
+        return;
+      }
+
+      // 云端更新 → 下载导入
+      if (remoteAt != null && remoteAt.isAfter(localAt)) {
+        await _applyRemoteQuietly(file.content);
+        return;
+      }
+
+      // 本地更新（或云端没时间戳）→ 上传
+      if (remoteAt == null || localAt.isAfter(remoteAt)) {
+        await syncUpload(force: true);
+      }
+      // 时间相同 → 不动
+    } catch (_) {
+      // 网络 / 配置问题一律静默
+    }
+  }
+
+  /// 自动同步里用的恢复：**不完整就放弃**（不弹确认、不覆盖本地）
+  Future<void> _applyRemoteQuietly(String text) async {
+    final r = await applyRemote(text);
+    if (r.needsConfirm) {
+      lastSyncError = '云端备份不完整，未自动覆盖本机 —— 请到「备份与同步」页确认';
+      notifyListeners();
+    }
+  }
+
   /// 启动时的自动同步检查。
   ///
   /// **只读比对，绝不静默覆盖本地数据**：发现云端有一份「没见过」的备份时，
   /// 把预览挂在 [pendingRemotePreview] 上由 UI 提示，是否恢复由用户决定；
   /// 用户选「先用本机的」也会被持久化（[dismissPendingRemote]），不会每次
   /// 启动都来问一遍。
+  ///
+  /// 注：5.4.0 起启动改走 [autoSyncOnStart]（自动双向同步），本方法保留但
+  /// 启动路径不再调用它。
   ///
   /// 先用 PROPFIND 看文件时间做廉价判断 —— 大多数启动到此就结束，不必下载
   /// 整份备份。只有文件确实变过才下载并比对内容标识。

@@ -22,7 +22,8 @@ void main() {
       const c = NutstoreConfig();
       expect(c.baseUrl, 'https://dav.jianguoyun.com/dav');
       expect(c.remotePath, '/shop_keeper_backup.json');
-      expect(c.autoSync, isFalse);
+      // 5.4.0 起默认打开：启动时自动跟云端比一次（谁新用谁）
+      expect(c.autoSync, isTrue);
       expect(c.isConfigured, isFalse);
     });
 

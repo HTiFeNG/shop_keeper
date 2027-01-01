@@ -33,7 +33,10 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    store.load();
+    store.load().then((_) {
+      // 启动即自动同步：与云端比一次，谁新用谁（见 autoSyncOnStart）
+      unawaited(store.autoSyncOnStart());
+    });
     // 商品页发起「记一笔」→ 切到营业额首页（SalesPage 监听 salePrefill 消费）
     store.salePrefill.addListener(_onPrefill);
   }
@@ -76,14 +79,13 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
     unawaited(store.autoUploadOnExit());
   }
 
-  /// 真正退出：尽量先上传，再退出（最多等 2 秒）。
+  /// 真正退出：**直接退**，不等上传。
   ///
-  /// 2 秒上限是有意的：网络差时宁可少等，不能让「退出」看起来像卡死。
-  /// 兜底是上一次按键就已经发起的那次上传。
-  Future<void> _exitApp() async {
-    await store.autoUploadOnExit().timeout(const Duration(seconds: 2),
-        onTimeout: () {});
-    await SystemNavigator.pop();
+  /// 用户要求（2027-01-02）：「不要退出时停留 2s，直接退出，不管数据上传是否成功」。
+  /// 上传只是尽力发出 —— 上一次按返回键时已经发起过一次，这里再发一次就退。
+  void _exitApp() {
+    unawaited(store.autoUploadOnExit());
+    SystemNavigator.pop();
   }
 
   @override

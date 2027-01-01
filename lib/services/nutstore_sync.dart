@@ -26,7 +26,7 @@ class NutstoreConfig {
     this.account = '',
     this.appPassword = '',
     this.remotePath = defaultRemotePath,
-    this.autoSync = false,
+    this.autoSync = true,
   });
 
   static const String defaultBaseUrl = 'https://dav.jianguoyun.com/dav';
@@ -77,7 +77,7 @@ class NutstoreConfig {
         account: j['account'] as String? ?? '',
         appPassword: j['appPassword'] as String? ?? '',
         remotePath: j['remotePath'] as String? ?? defaultRemotePath,
-        autoSync: j['autoSync'] as bool? ?? false,
+        autoSync: j['autoSync'] as bool? ?? true,
       );
 }
 
