@@ -29,6 +29,11 @@ Future<void> resetStore({Map<String, Object>? initial}) async {
   store.syncConfig = const NutstoreConfig();
   store.lastSyncAt = null;
   store.lastSyncError = null;
+  store.localDirty = false;
+  store.lastLocalChangeAt = null;
+  store.lastSyncedExportedAt = null;
+  store.lastSeenRemoteMtime = null;
+  store.remoteIsOurs = false;
   store.dismissPendingRemote();
 }
 

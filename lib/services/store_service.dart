@@ -15,6 +15,7 @@ import 'backup_codec.dart';
 import 'nutstore_sync.dart';
 import 'stats_calculator.dart';
 import 'store_constants.dart';
+import 'sync_policy.dart';
 
 // 分类常量与备份结果类型的历史导入路径保持不变（页面 / 测试继续从本文件取）
 export 'backup_codec.dart' show BackupPreview, RestoreResult;
@@ -48,6 +49,7 @@ class StoreService extends ChangeNotifier {
   static const String _kSyncConfig = 'sk_sync_config';
   static const String _kSyncLast = 'sk_sync_last';
   static const String _kSyncSeen = 'sk_sync_seen';
+  static const String _kLocalState = 'sk_local_state';
 
   List<Product> products = [];
   List<String> categories = []; // 不含固定项「全部」「未分类」
@@ -145,7 +147,41 @@ class StoreService extends ChangeNotifier {
   /// 用来确认「云端内容就是这份」，避免把自己的上传当成别人改的。
   String? lastSyncedExportedAt;
 
+  /// 本机自上次同步以来是否改过业务数据（商品 / 分类 / 营业额 / 欠账）。
+  ///
+  /// 静默同步的核心依据：和 [lastSyncedExportedAt] 配合判断该上传还是下载。
+  /// 旧实现拿 `lastBackupAt` 跟云端 `exportedAt` 比，有两个致命问题：
+  /// ① 下载云端后 `lastBackupAt` 不更新 → 下次启动又把旧云端当「更新」再覆盖一遍；
+  /// ② 本地在拉取之后的改动不改变 `lastBackupAt` → 会被旧云端静默覆盖掉。
+  bool localDirty = false;
+
+  /// 本机最近一次改动的时间（[localDirty] 为 false 时无意义）
+  DateTime? lastLocalChangeAt;
+
+  /// 业务数据版本号：每改一次 +1。用来发现在「await 网络」期间用户又改了数据，
+  /// 此时不能拿云端内容覆盖（会吞掉用户刚敲进去的东西）。
+  int _dataRev = 0;
+
+  /// 是否正在执行静默同步（防重入）
+  bool _syncing = false;
+
+  /// 同步进行中又被触发：等这次结束后再跑一轮
+  bool _syncQueued = false;
+
+  /// 自动同步节流：短时间内被多个入口同时触发（启动 / 切前台）只跑一次
+  DateTime? _lastSyncAttemptAt;
+
+  /// 本地改动后的自动上传防抖定时器
+  Timer? _autoSyncDebounce;
+
+  /// 本地改动后多久自动同步一次（停顿这么久才传，避免打字过程中反复上传）
+  static const Duration _kAutoSyncDelay = Duration(seconds: 10);
+
   bool get hasPendingRemote => _pendingRemoteText != null;
+
+  /// 本机是否有可同步的业务数据
+  bool get hasBusinessData =>
+      products.isNotEmpty || sales.isNotEmpty || credits.isNotEmpty;
 
   /// 解析 JSON，失败返回 null（不抛异常、不吞掉调用方的其它错误）
   Object? _tryDecode(String raw) {
@@ -322,6 +358,29 @@ class StoreService extends ChangeNotifier {
         lastSyncedExportedAt = seen['expo'] as String?;
       }
     }
+
+    // ---- 本地改动状态（决定静默同步该上传还是下载）----
+    final localRaw = prefs.getString(_kLocalState);
+    if (localRaw != null && localRaw.isNotEmpty) {
+      final decoded = _tryDecode(localRaw);
+      if (decoded is Map<String, dynamic>) {
+        localDirty = decoded['dirty'] as bool? ?? false;
+        lastLocalChangeAt =
+            DateTime.tryParse(decoded['at'] as String? ?? '');
+      }
+    } else {
+      // 老版本（5.4.x 及以前）没有这份状态：按老逻辑估算一次，之后由精确
+      // 的改动追踪接管。未备份过 → 视为干净（以云端为准）；备份过 → 视为
+      // 可能有未上传的改动，改动时间取上次备份时间。
+      localDirty = lastBackupAt != null;
+      lastLocalChangeAt = lastBackupAt;
+    }
+    _dataRev = 0;
+    _syncing = false;
+    _syncQueued = false;
+    _lastSyncAttemptAt = null;
+    _autoSyncDebounce?.cancel();
+    _autoSyncDebounce = null;
 
     // ---- 编号序列 ----
     // 必须大于「现有商品 ∪ 历史销售引用过」的最大编号，
@@ -1086,6 +1145,14 @@ class StoreService extends ChangeNotifier {
       return RestoreResult.fail('写入失败，已回滚到恢复前的数据，请尽快导出备份确认');
     }
 
+    // 这次恢复改动了本机数据 → 记为「有未同步改动」，静默同步会把它传上云。
+    // （applyRemote 恢复成功后紧接着会清掉这个标记：那份本来就来自云端。）
+    localDirty = true;
+    lastLocalChangeAt = DateTime.now();
+    _dataRev++;
+    _persistLocalState();
+    _scheduleAutoSync();
+
     notifyListeners();
     return RestoreResult.ok(
       productCount: products.length,
@@ -1127,6 +1194,8 @@ class StoreService extends ChangeNotifier {
   /// 上传：本地 → 云端
   Future<SyncResult> syncUpload({bool force = false}) async {
     final at = DateTime.now();
+    // 记下导出时的数据版本：上传期间用户若又改了数据，成功后不能清掉 dirty
+    final exportedAtRev = _dataRev;
 
     // 上传前先确认「云端那份还是我们上次看到的那一份」。
     // 只比较服务端给出的文件时间是否变过，不做跨设备时钟比较。
@@ -1148,6 +1217,12 @@ class StoreService extends ChangeNotifier {
       lastSyncAt = at;
       lastSyncedExportedAt = at.toIso8601String();
       lastSyncError = null;
+      // 这份数据已经上云 → 不再是「未同步改动」（期间又改过则保留脏标记）
+      if (_dataRev == exportedAtRev) {
+        localDirty = false;
+        lastLocalChangeAt = null;
+        _persistLocalState();
+      }
       // 记下上传后的远端文件时间，免得下次启动把自己的上传当成「别人改过」
       final m = await NutstoreSync.remoteModified(syncConfig);
       if (m != null) {
@@ -1170,12 +1245,14 @@ class StoreService extends ChangeNotifier {
   ///
   /// 只做**安全**上传：不带 force —— 云端若被别的设备改过（`conflict`），
   /// 直接放弃，绝不覆盖（那会悄悄把别处的新数据冲掉）。
+  /// 本地没有未同步改动时直接跳过：没改东西就没什么可传的。
   /// 不弹提示：这是后台行为，用户在退出时不该被报错打扰。
   ///
   /// 30 秒内同步过就跳过：避免「按返回 → 按 Home → 锁屏」连着传三次。
   Future<void> autoUploadOnExit() async {
     if (kIsWeb || !syncConfig.isConfigured) return;
-    if (products.isEmpty && sales.isEmpty && credits.isEmpty) return;
+    if (!localDirty) return; // 本地没有未同步的改动
+    if (!hasBusinessData) return;
     final last = lastSyncAt;
     if (last != null &&
         DateTime.now().difference(last) < const Duration(seconds: 30)) {
@@ -1203,8 +1280,11 @@ class StoreService extends ChangeNotifier {
   ///
   /// [allowDataLoss] 见 [importBackup]：备份里缺本机现有的数据时，
   /// 需用户确认后才继续。
+  ///
+  /// [remoteMtime] 调用方刚从云端读到文件头里的修改时间时可直接传入，
+  /// 省掉一次多余的 PROPFIND。
   Future<RestoreResult> applyRemote(String text,
-      {bool allowDataLoss = false}) async {
+      {bool allowDataLoss = false, DateTime? remoteMtime}) async {
     final r = await importBackup(text, allowDataLoss: allowDataLoss);
     if (r.ok) {
       lastSyncAt = DateTime.now();
@@ -1212,7 +1292,14 @@ class StoreService extends ChangeNotifier {
       // 记住这份内容与远端版本，避免下次启动又把同一份当成「新的」
       lastSyncedExportedAt =
           previewBackup(text)?.exportedAt ?? lastSyncedExportedAt;
-      final m = await NutstoreSync.remoteModified(syncConfig);
+      // 本地数据已经被云端这份整体替换 → 不再有「未同步的本地改动」
+      localDirty = false;
+      lastLocalChangeAt = null;
+      _persistLocalState();
+      // importBackup 会安排一次防抖自动同步；这里是刚同步完的，别再多跑一轮
+      _autoSyncDebounce?.cancel();
+      _autoSyncDebounce = null;
+      final m = remoteMtime ?? await NutstoreSync.remoteModified(syncConfig);
       if (m != null) {
         lastSeenRemoteMtime = m;
         remoteIsOurs = false;
@@ -1229,73 +1316,121 @@ class StoreService extends ChangeNotifier {
     return r;
   }
 
-  /// 启动时自动双向同步：**谁新用谁**。
+  /// 全自动静默同步：**打开 / 切回前台 / 改完数据停顿后**都走这里。
   ///
-  /// 用户要求（2027-01-02）：进入 App 时跟云端比一次 ——
-  /// - 云端更新 → 自动下载并恢复
-  /// - 本地更新 → 自动上传
-  /// - 一样 → 不动
+  /// 流程只有一次 GET + 按需一次 PUT，不弹任何提示、不打断用户：
+  /// 1. 直接 `GET` 云端备份（一次请求同时拿到内容和文件时间）；
+  /// 2. 交给 [SyncPolicy.decide] 判断：上传 / 下载 / 不动；
+  /// 3. 下载前再确认「等待网络期间用户没改过数据」——改过就放弃这次覆盖，
+  ///    留到下一轮把本地改动传上去（绝不吞掉用户刚录入的内容）。
   ///
-  /// 与旧的 [checkRemote]（只提示、不覆盖）不同：这里**直接执行**。
-  /// 所以加了三道刹车：
-  /// 1. 云端备份「不完整」时**绝不自动覆盖** —— `applyRemote` 默认
-  ///    `allowDataLoss: false`，缺欠账 / 营业额会返回 `needsConfirm`，
-  ///    此时只记一条 `lastSyncError`，留给用户到「备份与同步」页手动处理；
-  /// 2. 上传用 `force: true`（本地确实更新才走到这一步，不是盲盖）；
-  /// 3. 任何网络 / 配置异常静默 —— 不能因为一次断网让启动弹错或卡住。
-  Future<void> autoSyncOnStart() async {
+  /// 三道刹车仍然保留：
+  /// - 云端备份不完整（缺欠账 / 营业额字段）时 `applyRemote` 拒绝恢复，
+  ///   本机数据不动，只记一条 `lastSyncError`；
+  /// - 本机没有任何数据时不上传空备份；
+  /// - 网络 / 配置异常静默，不弹错、不卡启动。
+  Future<void> silentSync() async {
     if (kIsWeb || !syncConfig.isConfigured || !syncConfig.autoSync) return;
-    if (products.isEmpty && sales.isEmpty && credits.isEmpty) return;
+    if (!ready) return; // 还没 load 完，缓存状态不可信
+    if (loadError != null) return; // 本机数据都读坏了，别拿它去覆盖云端
 
+    // 短时间内被多个入口触发（启动 + 生命周期回调）只跑一次
+    final now = DateTime.now();
+    final lastAttempt = _lastSyncAttemptAt;
+    if (lastAttempt != null &&
+        now.difference(lastAttempt) < const Duration(seconds: 2)) {
+      return;
+    }
+
+    if (_syncing) {
+      _syncQueued = true;
+      return;
+    }
+    _syncing = true;
+    _lastSyncAttemptAt = now;
     try {
-      final mtime = await NutstoreSync.remoteModified(syncConfig);
-
-      // 云端还没有备份文件 → 直接上传
-      if (mtime == null) {
-        await syncUpload();
-        return;
-      }
-
-      final file = await NutstoreSync.download(syncConfig);
-      if (file == null) return;
-      final preview = previewBackup(file.content);
-      if (preview == null) return; // 云端那份不是有效备份，不碰
-
-      final localAt = lastBackupAt;
-      final remoteAt = preview.exportedAt == null
-          ? null
-          : DateTime.tryParse(preview.exportedAt!);
-
-      // 本地从没备份过 → 以云端为准
-      if (localAt == null) {
-        if (remoteAt != null) await _applyRemoteQuietly(file.content);
-        return;
-      }
-
-      // 云端更新 → 下载导入
-      if (remoteAt != null && remoteAt.isAfter(localAt)) {
-        await _applyRemoteQuietly(file.content);
-        return;
-      }
-
-      // 本地更新（或云端没时间戳）→ 上传
-      if (remoteAt == null || localAt.isAfter(remoteAt)) {
-        await syncUpload(force: true);
-      }
-      // 时间相同 → 不动
-    } catch (_) {
-      // 网络 / 配置问题一律静默
-    }
-  }
-
-  /// 自动同步里用的恢复：**不完整就放弃**（不弹确认、不覆盖本地）
-  Future<void> _applyRemoteQuietly(String text) async {
-    final r = await applyRemote(text);
-    if (r.needsConfirm) {
-      lastSyncError = '云端备份不完整，未自动覆盖本机 —— 请到「备份与同步」页确认';
+      await _runSilentSync();
+    } catch (e) {
+      // 静默：任何网络 / 配置异常都不该让启动弹错或卡住。
+      // 仅把原因记进 lastSyncError，供用户在「备份与同步」页自查。
+      lastSyncError = e is SyncException ? e.message : '同步出错：$e';
       notifyListeners();
+    } finally {
+      _syncing = false;
+      if (_syncQueued) {
+        _syncQueued = false;
+        _lastSyncAttemptAt = null; // 排队补跑的这一轮不能被节流挡掉
+        unawaited(silentSync());
+      }
     }
   }
+
+  Future<void> _runSilentSync() async {
+    final remote = await NutstoreSync.download(syncConfig);
+    final revAtFetch = _dataRev;
+    final preview = remote == null ? null : previewBackup(remote.content);
+    final remoteAt = preview?.exportedAt == null
+        ? null
+        : DateTime.tryParse(preview!.exportedAt!);
+    final baseAt = lastSyncedExportedAt == null
+        ? null
+        : DateTime.tryParse(lastSyncedExportedAt!);
+
+    final action = SyncPolicy.decide(
+      remoteExists: remote != null,
+      remoteExportedAt: remoteAt,
+      baseExportedAt: baseAt,
+      localDirty: localDirty,
+      localChangeAt: lastLocalChangeAt,
+      hasLocalData: hasBusinessData,
+    );
+
+    switch (action) {
+      case SyncAction.none:
+        // 已一致（或无事可做）：记下远端文件时间，方便退出上传时判断冲突
+        if (remote != null) {
+          _noteRemoteSeen(remote.lastModified);
+          lastSyncError = null;
+          _persistSyncLast();
+          notifyListeners();
+        }
+        return;
+
+      case SyncAction.upload:
+        await syncUpload(force: true);
+        return;
+
+      case SyncAction.download:
+        // 云端那份不是有效备份 → 不碰本机
+        if (remote == null || preview == null) return;
+        // 等网络期间用户又改了数据 → 放弃覆盖，下一轮把本地改动传上去
+        if (_dataRev != revAtFetch) return;
+        final r = await applyRemote(
+          remote.content,
+          remoteMtime: remote.lastModified,
+        );
+        if (r.needsConfirm) {
+          // 云端备份不完整：宁可不动本机，也不静默清空欠账 / 营业额
+          lastSyncError = '云端备份不完整（缺欠账或营业额数据），'
+              '未自动覆盖本机 —— 请到「备份与同步」页确认';
+          notifyListeners();
+        }
+        return;
+    }
+  }
+
+  /// 记录「远端现在是这一版」（不改变本机数据）
+  void _noteRemoteSeen(DateTime? mtime) {
+    if (mtime == null) return;
+    if (lastSeenRemoteMtime != mtime || remoteIsOurs) {
+      lastSeenRemoteMtime = mtime;
+      remoteIsOurs = false;
+      _persistSyncSeen();
+    }
+  }
+
+  /// 旧版启动自动同步入口（5.4.0 的 API 名）—— 现在等同于 [silentSync]。
+  Future<void> autoSyncOnStart() => silentSync();
 
   /// 启动时的自动同步检查。
   ///
@@ -1464,12 +1599,38 @@ class StoreService extends ChangeNotifier {
 
   // 下面这组 `_persist*` 供各变更路径「发射后不管」地调用（自带失败捕获）。
   void _persistProducts() {
+    _markLocalChanged();
     _productIndex = null; // 商品库变了 → id 索引与「最近常卖」缓存一并作废
     _recentCache = null;
     _save(_writeProducts);
   }
 
-  void _persistCategories() => _save(_writeCategories);
+  void _persistCategories() {
+    _markLocalChanged();
+    _save(_writeCategories);
+  }
+
+  /// 业务数据被改动了：记脏（供静默同步判断）+ 安排一次防抖自动同步。
+  ///
+  /// 只在四个业务 `_persist*` 入口调用。恢复备份 / 静默拉取走 `_writeAll`，
+  /// 不经过这里 —— 它们不是「本地新增改动」，不能被标脏。
+  void _markLocalChanged() {
+    localDirty = true;
+    lastLocalChangeAt = DateTime.now();
+    _dataRev++;
+    _save(_writeLocalState);
+    _scheduleAutoSync();
+  }
+
+  /// 本地改动后延迟自动同步（停顿 [_kAutoSyncDelay] 才同步，连续打字只算一次）
+  void _scheduleAutoSync() {
+    if (kIsWeb || !syncConfig.isConfigured || !syncConfig.autoSync) return;
+    _autoSyncDebounce?.cancel();
+    _autoSyncDebounce = Timer(_kAutoSyncDelay, () {
+      _autoSyncDebounce = null;
+      unawaited(silentSync());
+    });
+  }
 
   /// 销售记录的落盘入口。
   ///
@@ -1483,6 +1644,7 @@ class StoreService extends ChangeNotifier {
   /// 代价：窗口期内的改动若进程被杀会丢。因此**只有输入路径**传 coalesce，
   /// 其余（新增行 / 删除 / 点一下记一笔 / 恢复备份 / 结算欠账）一律立即落盘。
   void _persistSales({bool coalesce = false}) {
+    _markLocalChanged();
     _recentCache = null; // 销售历史变了 → 「最近常卖」要重算
     if (!coalesce) {
       _salesSaveTimer?.cancel();
@@ -1497,13 +1659,17 @@ class StoreService extends ChangeNotifier {
     });
   }
 
-  void _persistCredits() => _save(_writeCredits);
+  void _persistCredits() {
+    _markLocalChanged();
+    _save(_writeCredits);
+  }
   void _persistSeeded() => _save(_writeSeeded);
   void _persistNextSeq() => _save(_writeNextSeq);
   void _persistLastBackup() => _save(_writeLastBackup);
   void _persistSyncConfig() => _save(_writeSyncConfig);
   void _persistSyncLast() => _save(_writeSyncLast);
   void _persistSyncSeen() => _save(_writeSyncSeen);
+  void _persistLocalState() => _save(_writeLocalState);
 
   // 下面这组是真正的写入实现，失败会向上抛，供需要 `await` 的流程
   // （如恢复备份）使用，以便失败时回滚。
@@ -1609,6 +1775,16 @@ class StoreService extends ChangeNotifier {
           'mtime': lastSeenRemoteMtime?.toIso8601String(),
           'ours': remoteIsOurs,
           'expo': lastSyncedExportedAt,
+        }));
+  }
+
+  Future<void> _writeLocalState() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+        _kLocalState,
+        jsonEncode({
+          'dirty': localDirty,
+          'at': lastLocalChangeAt?.toIso8601String(),
         }));
   }
 }

@@ -5,6 +5,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shop_keeper/models/product.dart';
 import 'package:shop_keeper/services/nutstore_sync.dart';
 import 'package:shop_keeper/services/store_service.dart';
 
@@ -60,6 +61,52 @@ void main() {
       expect(c2.account, 'a@b.com');
       expect(c2.autoSync, isTrue);
       expect(c.baseUrl, NutstoreConfig.defaultBaseUrl);
+    });
+  });
+
+  group('本地改动追踪（静默同步的判断依据）', () {
+    test('改业务数据会标脏并记下改动时间', () async {
+      final store = StoreService.instance;
+      expect(store.localDirty, isFalse);
+
+      store.addProduct(Product(id: 'SP0001', name: '烟'));
+      expect(store.localDirty, isTrue);
+      expect(store.lastLocalChangeAt, isNotNull);
+    });
+
+    test('从备份恢复（手动）也会标脏，等待自动上传', () async {
+      final store = StoreService.instance;
+      store.addProduct(Product(id: 'SP0001', name: '烟'));
+      final text = store.exportBackup();
+      await resetStore();
+
+      final r = await store.importBackup(text);
+      expect(r.ok, isTrue);
+      expect(store.localDirty, isTrue);
+    });
+
+    test('load：老版本状态缺失且备份过 → 视为可能有未上传改动', () async {
+      await loadStoreWith({
+        'sk_last_backup': DateTime(2027, 1, 1, 10).toIso8601String(),
+      });
+      expect(StoreService.instance.localDirty, isTrue);
+      expect(StoreService.instance.lastLocalChangeAt, isNotNull);
+    });
+
+    test('load：老版本状态缺失且从未备份 → 视为干净（以云端为准）', () async {
+      await loadStoreWith({});
+      expect(StoreService.instance.localDirty, isFalse);
+    });
+
+    test('load：读取已保存的改动状态', () async {
+      await loadStoreWith({
+        'sk_local_state': jsonEncode({
+          'dirty': true,
+          'at': DateTime(2027, 1, 2, 8).toIso8601String(),
+        }),
+      });
+      expect(StoreService.instance.localDirty, isTrue);
+      expect(StoreService.instance.lastLocalChangeAt, isNotNull);
     });
   });
 

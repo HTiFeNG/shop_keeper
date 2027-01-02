@@ -34,8 +34,8 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     store.load().then((_) {
-      // 启动即自动同步：与云端比一次，谁新用谁（见 autoSyncOnStart）
-      unawaited(store.autoSyncOnStart());
+      // 启动即静默同步：与云端比一次，该下载下载、该上传上传（见 silentSync）
+      unawaited(store.silentSync());
     });
     // 商品页发起「记一笔」→ 切到营业额首页（SalesPage 监听 salePrefill 消费）
     store.salePrefill.addListener(_onPrefill);
@@ -43,10 +43,15 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // 切到后台 = 用户「离开」了（退出前的最后一步）：先把数据推一份到云端。
+    // 切到后台 = 用户「离开」了（退出前的最后一步）：有未同步改动才推一份到云端。
     // 监听 paused 而不是 inactive —— 后者太频繁（下拉通知栏 / 来电都会触发）。
     if (state == AppLifecycleState.paused) {
       unawaited(store.autoUploadOnExit());
+    }
+    // 切回前台 = 用户又「打开」了：静默拉一次云端最新的数据。
+    // 这样在另一台设备上记的账，切回来就能看到，不用重启 App。
+    if (state == AppLifecycleState.resumed) {
+      unawaited(store.silentSync());
     }
   }
 

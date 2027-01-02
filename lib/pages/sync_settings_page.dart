@@ -12,8 +12,9 @@ import '../widgets/app_snackbar.dart';
 /// 手机与电脑共用一个坚果云账号：谁改完点一下「上传到云端」，另一端点
 /// 「从云端恢复」，数据就过去了 —— 相当于用坚果云当自己的小服务器。
 ///
-/// 同步是**手动 + 可选的启动检查**，不会静默覆盖本地：
-/// 发现云端更新时只在首页提示，恢复与否由用户决定。
+/// 同步是**全自动静默**的：打开 App、切回前台、改完数据停顿后都会自动
+/// 上传 / 下载（见 StoreService.silentSync），不弹任何提示；本页只负责账号配置、
+/// 连接测试和查看上次同步状态。
 class SyncSettingsPage extends StatefulWidget {
   const SyncSettingsPage({super.key});
 
@@ -310,9 +311,9 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
               contentPadding: EdgeInsets.zero,
               value: c.autoSync,
               activeThumbColor: AppTheme.primary,
-              title: const Text('启动时自动同步',
+              title: const Text('自动静默同步',
                   style: TextStyle(fontSize: AppTheme.fontBody)),
-              subtitle: Text('谁新用谁：云端更新就下载，本地更新就上传；一样则不动',
+              subtitle: Text('打开软件、切回前台、改完数据后自动上传下载，不弹任何提示',
                   style: AppTheme.caption),
               onChanged: (v) => _update(c.copyWith(autoSync: v)),
             ),

@@ -36,7 +36,7 @@ class NutstoreConfig {
   final String account; // 坚果云登录邮箱
   final String appPassword; // 「安全选项 → 第三方应用管理」里生成的应用密码
   final String remotePath; // 远端文件路径（相对 baseUrl）
-  final bool autoSync; // 启动时自动比对并拉取较新的一份
+  final bool autoSync; // 自动静默同步：打开 / 切回前台 / 改完数据后自动上传下载
 
   bool get isConfigured =>
       account.trim().isNotEmpty && appPassword.trim().isNotEmpty;
