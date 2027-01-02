@@ -34,8 +34,8 @@ class _RootPageState extends State<RootPage> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     store.load().then((_) {
-      // 启动即静默同步：与云端比一次，该下载下载、该上传上传（见 silentSync）
-      unawaited(store.silentSync());
+      // 启动同步：云端优先 —— 从网盘下载备份覆盖本地（见 syncOnOpen）
+      unawaited(store.syncOnOpen());
     });
     // 商品页发起「记一笔」→ 切到营业额首页（SalesPage 监听 salePrefill 消费）
     store.salePrefill.addListener(_onPrefill);

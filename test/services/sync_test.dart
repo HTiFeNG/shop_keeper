@@ -110,6 +110,39 @@ void main() {
     });
   });
 
+  group('老配置迁移（5.3.x 存了 autoSync:false）', () {
+    test('没有 v 字段的老配置 → 自动同步迁移为开启', () async {
+      await loadStoreWith({
+        'sk_sync_config': jsonEncode({
+          'baseUrl': 'https://dav.jianguoyun.com/dav',
+          'account': 'a@b.com',
+          'appPassword': 'p',
+          'remotePath': '/shop_keeper_backup.json',
+          'autoSync': false,
+        }),
+      });
+      expect(StoreService.instance.syncConfig.autoSync, isTrue);
+      expect(StoreService.instance.syncConfig.account, 'a@b.com');
+    });
+
+    test('新配置（带 v）里用户手动关掉的 autoSync:false → 尊重不覆盖', () async {
+      await loadStoreWith({
+        'sk_sync_config': jsonEncode({
+          'v': 2,
+          'account': 'a@b.com',
+          'appPassword': 'p',
+          'autoSync': false,
+        }),
+      });
+      expect(StoreService.instance.syncConfig.autoSync, isFalse);
+    });
+
+    test('新配置保存时带上结构版本 v', () {
+      const c = NutstoreConfig(account: 'a@b.com', appPassword: 'p');
+      expect(c.toJson()['v'], 2);
+    });
+  });
+
   group('未配置时的行为', () {
     test('测试连接：给出一句人话而不是抛异常', () async {
       final r = await NutstoreSync.test(const NutstoreConfig());

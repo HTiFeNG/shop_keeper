@@ -65,6 +65,10 @@ class NutstoreConfig {
   /// Google Drive。Web 端调用方一律传 false（浏览器会拦跨域 WebDAV，同步在
   /// Web 上本来就不可用，不该让密码落进 localStorage）。
   Map<String, dynamic> toJson({bool includeSecret = true}) => {
+        // 配置结构版本：2 = autoSync 语义是「自动静默同步」。
+        // 5.3.x 及以前没有这个字段，且会把默认值 false 一起存进配置；
+        // StoreService.load() 靠 v 是否为 null 判断要不要做一次性迁移。
+        'v': 2,
         'baseUrl': baseUrl,
         'account': account,
         if (includeSecret) 'appPassword': appPassword,

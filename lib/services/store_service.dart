@@ -168,11 +168,28 @@ class StoreService extends ChangeNotifier {
   /// 同步进行中又被触发：等这次结束后再跑一轮
   bool _syncQueued = false;
 
-  /// 自动同步节流：短时间内被多个入口同时触发（启动 / 切前台）只跑一次
+  /// 200 ms 内被多个入口触发（启动 + 生命周期回调）只跑一次
   DateTime? _lastSyncAttemptAt;
+
+  /// 排队补跑时记住要用哪种模式
+  bool _queuedCloudWins = false;
+
+  /// 重试时也记住模式（打开时云端优先 / 平时谁新用谁）
+  bool _retryCloudWins = false;
+
+  /// 合并「同一次启动里连续触发的两个入口」用的节流窗口（RootPage 启动 +
+  /// 生命周期 resumed）。不能设太长：用户切回前台的那次真实同步不能被挡掉。
+  static const Duration _kSyncThrottle = Duration(milliseconds: 400);
 
   /// 本地改动后的自动上传防抖定时器
   Timer? _autoSyncDebounce;
+
+  /// 静默同步失败后的重试定时器 + 已重试次数（启动时网络抖动兜底）
+  Timer? _syncRetryTimer;
+  int _syncRetryCount = 0;
+
+  /// 失败最多自动重试几次
+  static const int _kMaxSyncRetries = 2;
 
   /// 本地改动后多久自动同步一次（停顿这么久才传，避免打字过程中反复上传）
   static const Duration _kAutoSyncDelay = Duration(seconds: 10);
@@ -343,7 +360,17 @@ class StoreService extends ChangeNotifier {
     if (syncRaw != null && syncRaw.isNotEmpty) {
       final decoded = _tryDecode(syncRaw);
       if (decoded is Map<String, dynamic>) {
+        // 一次性迁移（5.5.1）：5.3.x 及以前 `autoSync` 默认是 false，
+        // 用户只要在设置页填过账号，保存下来的配置里就是 `autoSync: false`
+        // → 升级后自动同步被永久关掉，启动一次请求都不发。
+        // 老配置（没有 v 字段）统一开启一次；之后用户再手动关闭会带上 v，不再覆盖。
+        var migrated = false;
+        if (decoded['v'] == null && decoded['autoSync'] != true) {
+          decoded['autoSync'] = true;
+          migrated = true;
+        }
         syncConfig = NutstoreConfig.fromJson(decoded);
+        if (migrated) _persistSyncConfig();
       }
     }
     lastSyncAt = DateTime.tryParse(prefs.getString(_kSyncLast) ?? '');
@@ -381,6 +408,9 @@ class StoreService extends ChangeNotifier {
     _lastSyncAttemptAt = null;
     _autoSyncDebounce?.cancel();
     _autoSyncDebounce = null;
+    _syncRetryTimer?.cancel();
+    _syncRetryTimer = null;
+    _syncRetryCount = 0;
 
     // ---- 编号序列 ----
     // 必须大于「现有商品 ∪ 历史销售引用过」的最大编号，
@@ -1316,52 +1346,132 @@ class StoreService extends ChangeNotifier {
     return r;
   }
 
-  /// 全自动静默同步：**打开 / 切回前台 / 改完数据停顿后**都走这里。
+  /// 打开软件时的同步入口（RootPage 启动时调用）：**云端优先 —— 从网盘下载并覆盖本地**。
+  ///
+  /// 用户要求（2027-01-02）：「打开软件的时候从网盘将同步的数据下载并且覆盖本地数据」。
+  /// 所以这里不做「谁新用谁」的时间比较，规则更简单、确定：
+  /// - 云端有备份且不是本机刚同步过的那一份 → **直接下载覆盖本地**（不管谁的时间新）；
+  /// - 云端有备份、但正好就是本机上次同步过的那份（云端没变）：
+  ///   - 本地没改动 → 什么都不做；
+  ///   - 本地有未上传的改动 → 把本地传上去（云端还是旧的，不能让旧数据把刚记的账盖掉）；
+  /// - 云端还没有备份 → 本机有数据就上传；
+  /// - 云端备份不完整（缺欠账 / 营业额）→ 拒绝覆盖，只记 `lastSyncError`。
+  Future<void> syncOnOpen() => _syncEntry(cloudWinsOnOpen: true);
+
+  /// 平时（切回前台 / 改完数据停顿 / 重试）的静默同步：**谁新用谁**。
   ///
   /// 流程只有一次 GET + 按需一次 PUT，不弹任何提示、不打断用户：
   /// 1. 直接 `GET` 云端备份（一次请求同时拿到内容和文件时间）；
   /// 2. 交给 [SyncPolicy.decide] 判断：上传 / 下载 / 不动；
   /// 3. 下载前再确认「等待网络期间用户没改过数据」——改过就放弃这次覆盖，
   ///    留到下一轮把本地改动传上去（绝不吞掉用户刚录入的内容）。
-  ///
-  /// 三道刹车仍然保留：
-  /// - 云端备份不完整（缺欠账 / 营业额字段）时 `applyRemote` 拒绝恢复，
-  ///   本机数据不动，只记一条 `lastSyncError`；
-  /// - 本机没有任何数据时不上传空备份；
-  /// - 网络 / 配置异常静默，不弹错、不卡启动。
-  Future<void> silentSync() async {
+  Future<void> silentSync() => _syncEntry(cloudWinsOnOpen: false);
+
+  Future<void> _syncEntry({required bool cloudWinsOnOpen}) async {
     if (kIsWeb || !syncConfig.isConfigured || !syncConfig.autoSync) return;
     if (!ready) return; // 还没 load 完，缓存状态不可信
     if (loadError != null) return; // 本机数据都读坏了，别拿它去覆盖云端
 
-    // 短时间内被多个入口触发（启动 + 生命周期回调）只跑一次
+    // 同一次启动里多个入口（启动 + 生命周期回调）只跑一次
     final now = DateTime.now();
     final lastAttempt = _lastSyncAttemptAt;
-    if (lastAttempt != null &&
-        now.difference(lastAttempt) < const Duration(seconds: 2)) {
+    if (lastAttempt != null && now.difference(lastAttempt) < _kSyncThrottle) {
       return;
     }
 
     if (_syncing) {
       _syncQueued = true;
+      _queuedCloudWins = cloudWinsOnOpen;
       return;
     }
     _syncing = true;
     _lastSyncAttemptAt = now;
     try {
-      await _runSilentSync();
+      if (cloudWinsOnOpen) {
+        await _runOpenSync();
+      } else {
+        await _runSilentSync();
+      }
+      if (lastSyncError == null) {
+        _syncRetryCount = 0;
+      } else {
+        _scheduleSyncRetry(cloudWinsOnOpen); // 例如上传失败（syncUpload 返回 fail 不抛异常）
+      }
     } catch (e) {
       // 静默：任何网络 / 配置异常都不该让启动弹错或卡住。
       // 仅把原因记进 lastSyncError，供用户在「备份与同步」页自查。
       lastSyncError = e is SyncException ? e.message : '同步出错：$e';
       notifyListeners();
+      _scheduleSyncRetry(cloudWinsOnOpen);
     } finally {
       _syncing = false;
       if (_syncQueued) {
         _syncQueued = false;
         _lastSyncAttemptAt = null; // 排队补跑的这一轮不能被节流挡掉
-        unawaited(silentSync());
+        unawaited(_syncEntry(cloudWinsOnOpen: _queuedCloudWins));
       }
+    }
+  }
+
+  /// 同步失败后择机重试（4s、8s），避免启动时一次网络抖动就整天不同步。
+  /// 只重试有限次数；仍然失败就等下个触发点（切前台 / 改数据 / 下次打开）。
+  void _scheduleSyncRetry(bool cloudWins) {
+    if (_syncRetryCount >= _kMaxSyncRetries) return;
+    _syncRetryCount++;
+    _retryCloudWins = cloudWins;
+    _syncRetryTimer?.cancel();
+    _syncRetryTimer = Timer(Duration(seconds: 4 * _syncRetryCount), () {
+      _syncRetryTimer = null;
+      _lastSyncAttemptAt = null;
+      unawaited(_syncEntry(cloudWinsOnOpen: _retryCloudWins));
+    });
+  }
+
+  /// 打开软件专用：**云端优先，下载覆盖本地**
+  Future<void> _runOpenSync() async {
+    final remote = await NutstoreSync.download(syncConfig);
+    final revAtFetch = _dataRev;
+    if (remote == null) {
+      // 云端还没有备份文件 → 本机有数据就传上去（首次使用）
+      if (hasBusinessData) await syncUpload(force: true);
+      return;
+    }
+    final preview = previewBackup(remote.content);
+    if (preview == null) return; // 云端那份不是有效备份，不碰本机
+
+    final remoteAt = preview.exportedAt == null
+        ? null
+        : DateTime.tryParse(preview.exportedAt!);
+    final baseAt = lastSyncedExportedAt == null
+        ? null
+        : DateTime.tryParse(lastSyncedExportedAt!);
+    final sameAsBase = baseAt != null &&
+        remoteAt != null &&
+        remoteAt.isAtSameMomentAs(baseAt);
+
+    if (sameAsBase) {
+      // 云端还是本机上次同步过的那份（别的设备没动过）
+      if (localDirty && hasBusinessData) {
+        await syncUpload(force: true); // 本地有没传的改动 → 传上去
+        return;
+      }
+      _noteRemoteSeen(remote.lastModified);
+      lastSyncError = null;
+      _persistSyncLast();
+      notifyListeners();
+      return;
+    }
+
+    // 云端那份不是本机刚同步过的那份 → 以云端为准，下载覆盖本地
+    if (_dataRev != revAtFetch) return; // 等待网络期间用户已录入 → 不覆盖
+    final r = await applyRemote(
+      remote.content,
+      remoteMtime: remote.lastModified,
+    );
+    if (r.needsConfirm) {
+      lastSyncError = '云端备份不完整（缺欠账或营业额数据），'
+          '未自动覆盖本机 —— 请到「备份与同步」页确认';
+      notifyListeners();
     }
   }
 
@@ -1429,8 +1539,8 @@ class StoreService extends ChangeNotifier {
     }
   }
 
-  /// 旧版启动自动同步入口（5.4.0 的 API 名）—— 现在等同于 [silentSync]。
-  Future<void> autoSyncOnStart() => silentSync();
+  /// 旧版启动自动同步入口（5.4.0 的 API 名）—— 等同于 [syncOnOpen]。
+  Future<void> autoSyncOnStart() => syncOnOpen();
 
   /// 启动时的自动同步检查。
   ///

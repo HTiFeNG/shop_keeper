@@ -313,7 +313,7 @@ class _SyncSettingsPageState extends State<SyncSettingsPage> {
               activeThumbColor: AppTheme.primary,
               title: const Text('自动静默同步',
                   style: TextStyle(fontSize: AppTheme.fontBody)),
-              subtitle: Text('打开软件、切回前台、改完数据后自动上传下载，不弹任何提示',
+              subtitle: Text('打开软件时以云端为准下载覆盖本地；切前台、改完数据后自动同步，不弹提示',
                   style: AppTheme.caption),
               onChanged: (v) => _update(c.copyWith(autoSync: v)),
             ),
